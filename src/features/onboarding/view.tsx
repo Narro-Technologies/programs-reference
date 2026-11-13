@@ -4,7 +4,7 @@ import { FeatureFrame, Split, postFeature } from "@/features/feature-frame";
 import { useState } from "react";
 
 type CheckItem = { id: string; label: string; state: "done" | "todo" | "waiting" | "unknown"; detail: string };
-type FeatureCheck = { feature: string; label: string; status: string; required: string[]; missing: string[]; recommended: string[]; unrecognized: string[]; hint: string; fix: { method: string; path: string } | null };
+type FeatureCheck = { feature: string; label: string; status: string; required: string[]; missing: string[]; recommended: string[]; unrecognized: string[]; hint: string; warning: string; fix: { method: string; path: string } | null };
 type Readiness = {
   founder_id: string;
   requirements: { available: true; data: Record<string, unknown> } | { available: false; reason: string };
@@ -21,6 +21,7 @@ type Saved = { ok: boolean; via?: string; pending_endpoint?: string | null; mess
 
 // Option lists from the company-profile contract. The API takes the slug or the label.
 const INDUSTRY = ["technology", "professional_services", "healthcare", "biotech_life_sciences", "fintech", "education", "consumer", "retail", "manufacturing", "industrial_logistics", "energy", "climate_sustainability", "media", "telecommunications", "real_estate", "construction", "transportation_mobility", "food_beverage", "hospitality_travel", "agriculture", "government_public_sector", "nonprofit_social_enterprise", "legal_services", "other"];
+const SUB_CATEGORIES = ["saas", "enterprise_software", "ai_ml", "automation", "data_analytics", "cybersecurity", "cloud_infrastructure", "developer_tools", "e_commerce", "marketplace", "d2c", "retail_tech", "consumer_apps", "health_tech", "digital_health", "medtech", "biotech", "fintech", "payments", "insurtech", "wealthtech", "proptech", "legaltech", "hr_tech", "govtech", "edtech", "climate_tech", "clean_energy", "agritech", "food_tech", "manufacturing_tech", "industrial_iot", "supply_chain", "logistics", "mobility", "travel_tech", "hospitality", "media_content", "marketing_services", "consulting", "accounting_services", "legal_services", "professional_services", "climate", "consumer", "b2b_services", "social_impact", "non_dilutive_grants", "other"];
 const STAGE = ["pre_seed", "seed", "series_a", "series_b", "growth", "profitable", "other"];
 
 // Which fields are required comes from GET .../requirements (features[].required). This is only the fallback
@@ -35,6 +36,8 @@ const FIELDS: { id: string; label: string; long?: boolean; placeholder?: string;
   { id: "country", label: "Country" },
   { id: "website", label: "Website", placeholder: "https://" },
   { id: "summary", label: "One-paragraph summary", long: true },
+  { id: "raise_amount", label: "Raise amount (whole number)", placeholder: "1500000" },
+  { id: "raise_currency", label: "Raise currency", options: ["CAD", "USD"] },
   { id: "target_market", label: "Target market", long: true },
   { id: "business_model", label: "Business model", long: true },
   { id: "problem_statement", label: "Problem", long: true },
@@ -47,7 +50,8 @@ export function OnboardingView({ email, company }: { email: string; company: str
   const [step, setStep] = useState(1);
   const [pending, setPending] = useState("");
   const [connected, setConnected] = useState<Connected | null>(null);
-  const [values, setValues] = useState<Record<string, string>>({ company_name: company });
+  const [values, setValues] = useState<Record<string, string>>({ company_name: company, raise_currency: "CAD" });
+  const [subs, setSubs] = useState<string[]>([]);
   const [saved, setSaved] = useState<Saved | null>(null);
   const fieldErrors = Object.fromEntries((saved?.errors ?? []).map((e) => [e.field.replace(/^company\./, ""), e]));
   const [ready, setReady] = useState<Readiness | null>(null);
@@ -130,6 +134,15 @@ export function OnboardingView({ email, company }: { email: string; company: str
                       </div>
                     ))}
                   </div>
+                  <div className="field" style={{ marginTop: 10 }}>
+                    <label htmlFor="co-sub_categories">Sub-categories (up to 10, finer than industry)</label>
+                    <select id="co-sub_categories" multiple size={6} value={subs}
+                      onChange={(e) => setSubs(Array.from(e.target.selectedOptions, (o) => o.value).slice(0, 10))}>
+                      {SUB_CATEGORIES.map((o) => <option key={o} value={o}>{o.replace(/_/g, " ")}</option>)}
+                    </select>
+                    <span className="quiet">{subs.length}/10 chosen{subs.length ? `: ${subs.join(", ")}` : ""}</span>
+                    {fieldErrors.sub_categories ? <span className="error">{fieldErrors.sub_categories.problem ?? fieldErrors.sub_categories.code}</span> : null}
+                  </div>
                   {saved && !saved.ok ? (
                     <p className="error">{saved.message} Nothing was saved. Fix the fields marked above (company_profile_invalid lists every bad field at once).</p>
                   ) : saved ? (
@@ -138,7 +151,7 @@ export function OnboardingView({ email, company }: { email: string; company: str
                     </p>
                   ) : null}
                   <div className="actions">
-                    <button className="primary" type="button" disabled={Boolean(pending) || !values.company_name?.trim()} onClick={() => run<Saved>("company", values, (d) => { setSaved(d); if (d.ok) setStep(3); }, report, fail)}>
+                    <button className="primary" type="button" disabled={Boolean(pending) || !values.company_name?.trim()} onClick={() => run<Saved>("company", { ...values, sub_categories: subs }, (d) => { setSaved(d); if (d.ok) setStep(3); }, report, fail)}>
                       {pending === "company" ? "Saving…" : "Save company"}
                     </button>
                   </div>
@@ -151,6 +164,12 @@ export function OnboardingView({ email, company }: { email: string; company: str
                   <p className="quiet">What still has to happen before the features return useful data.</p>
                   {ready ? (
                     <>
+                      {ready.features.some((f) => f.warning) ? (
+                        <div className="warning-box" role="alert">
+                          <strong>Heads up</strong>
+                          <ul>{ready.features.filter((f) => f.warning).map((f) => <li key={f.feature}><strong>{f.label}:</strong> {f.warning}</li>)}</ul>
+                        </div>
+                      ) : null}
                       {ready.requirements.available ? (
                         <table className="table-card">
                           <thead><tr><th>Feature</th><th>Status</th><th>Required, missing</th><th>Recommended, missing</th><th>What to do</th></tr></thead>
@@ -161,7 +180,7 @@ export function OnboardingView({ email, company }: { email: string; company: str
                                 <td><span className="status-chip" data-open={f.status === "blocked" ? "true" : f.status === "ready" ? "false" : undefined}>{f.status}</span></td>
                                 <td>{f.missing.join(", ") || "-"}</td>
                                 <td className="quiet">{f.recommended.join(", ") || "-"}{f.unrecognized.length ? ` (not usable: ${f.unrecognized.join(", ")})` : ""}</td>
-                                <td className="quiet">{f.hint}{f.fix ? ` ${f.fix.method} ${f.fix.path}` : ""}</td>
+                                <td className="quiet">{f.warning ? <strong className="warning-text">{f.warning} </strong> : null}{f.hint}{f.fix ? ` ${f.fix.method} ${f.fix.path}` : ""}</td>
                               </tr>
                             ))}
                           </tbody>
@@ -195,7 +214,7 @@ export function OnboardingView({ email, company }: { email: string; company: str
               <ul className="quiet">
                 <li>Program email and consent (or terms evidence): without them no founder token, so nothing works.</li>
                 <li>The intake fields your program&apos;s policy asks for: listed in <code>missing_fields</code> on every mint.</li>
-                <li>Company profile. Required (blocked without): company name, industry and stage for investor matching and network; plus target market for customer matching. Recommended (degraded without): city, country, province, summary, website, raise amount, sub-categories. The requirements route is the source of truth: read it, do not hard-code this list.</li>
+                <li>Company profile. Required (blocked without): company name, industry and stage for investor matching and network; plus target market for customer matching. Recommended (degraded without): city, country, province, summary, website, raise amount, sub-categories. Without city and country, matches may be few or none: location is 35% of the match score. The requirements route is the source of truth: read it, do not hard-code this list.</li>
                 <li>In live, an email the founder verifies and, for public research, their opt-in. <code>next_step.action</code> says which: <code>verify_email</code>, <code>founder_consent</code>, <code>add_profile</code>.</li>
               </ul>
               <p className="quiet">A feature called before its fields are there answers <code>409 company_profile_incomplete</code> with the missing fields and the exact fix call. Then matches are prepared; listen for <code>matches.published</code> instead of polling.</p>

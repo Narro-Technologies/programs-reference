@@ -140,7 +140,22 @@ The table is the contract on 2026-11-13. The requirements response is the source
 | Events | never refused | none | `city` |
 | Enrichment | never refused | none | `website` |
 
-`raise_amount` (an amount plus a currency) and `sub_categories` (finer than `industry`) are new recommended fields. Their exact shapes will be in the updated OpenAPI. Until then this guide sends neither, and its form does not ask for them.
+**Warnings.** Each feature in the requirements response can carry a `warning`. It appears when a missing recommended field could leave the results empty. For example, with no city or country: "Matches may be few or none until city and country are set". Location is 35% of the match score, and a match is published only at 0.85 confidence. Show the warning to the founder. The example app puts it above the readiness table.
+
+The newer recommended fields:
+
+- **`raise_amount`** is a whole number in **`raise_currency`** (`CAD` or `USD`, default `CAD`). It feeds the cheque factor of investor matching.
+- **`sub_categories`** takes up to 10 values, as slug or label, finer than `industry`:
+
+  `saas`, `enterprise_software`, `ai_ml`, `automation`, `data_analytics`, `cybersecurity`, `cloud_infrastructure`, `developer_tools`, `e_commerce`, `marketplace`, `d2c`, `retail_tech`, `consumer_apps`, `health_tech`, `digital_health`, `medtech`, `biotech`, `fintech`, `payments`, `insurtech`, `wealthtech`, `proptech`, `legaltech`, `hr_tech`, `govtech`, `edtech`, `climate_tech`, `clean_energy`, `agritech`, `food_tech`, `manufacturing_tech`, `industrial_iot`, `supply_chain`, `logistics`, `mobility`, `travel_tech`, `hospitality`, `media_content`, `marketing_services`, `consulting`, `accounting_services`, `legal_services`, `professional_services`, `climate`, `consumer`, `b2b_services`, `social_impact`, `non_dilutive_grants`, `other`.
+
+```ts
+await replaceFounderCompany({
+  founder_id, company_name: "Acme Robotics", industry: "technology", company_stage: "seed",
+  city: "Toronto", country: "Canada", raise_amount: 1500000, raise_currency: "CAD",
+  sub_categories: ["automation", "Supply Chain"],   // slug or label
+});
+```
 
 Option fields take the slug or the label, in any case:
 
@@ -151,7 +166,7 @@ Option fields take the slug or the label, in any case:
 | `legal_structure` | `corporation`, `llc`, `partnership`, `sole_proprietorship`, `non_profit`, `other` |
 | `company_size` | `0-2`, `0-5`, `2-5`, `2-10`, `11-25`, `26-50`, `51-100`, `101-250`, `250+` |
 
-Text fields are `company_name`, `city`, `province`, `country`, `summary`, `target_market`, `business_model`, `website`, `problem_statement`, `solution`, `competitive_advantages`, `dba` and `postal_code`.
+Number fields are `raise_amount`. List fields are `sub_categories`. Text fields are `company_name`, `city`, `province`, `country`, `summary`, `target_market`, `business_model`, `website`, `problem_statement`, `solution`, `competitive_advantages`, `dba` and `postal_code`.
 
 How writes behave:
 
@@ -255,7 +270,8 @@ npm run check             # Node 22.18+
    - a founder with an email only gets 409 on matches and network;
    - read the requirements;
    - an invalid PUT gets 400;
-   - PUT and PATCH the company;
+   - a PUT with only the required fields reads degraded, with a location warning;
+   - PUT the full company (with raise and sub-categories) and PATCH it;
    - the requirements read ready and matches work
 6. directories and investor research
 7. matches

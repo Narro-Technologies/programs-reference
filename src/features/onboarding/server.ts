@@ -30,14 +30,14 @@ import type { Founder } from "@/lib/types";
 export const COMPANY_FIELDS = [
   "company_name", "website", "industry", "company_stage", "city", "province", "country", "summary",
   "target_market", "business_model", "problem_statement", "solution", "competitive_advantages", "dba",
-  "legal_structure", "company_size", "postal_code",
+  "legal_structure", "company_size", "postal_code", "raise_currency",
 ] as const;
 type CompanyField = (typeof COMPANY_FIELDS)[number];
-type Company = Partial<Record<CompanyField, string>>;
+type Company = Partial<Record<CompanyField, string>> & { raise_amount?: number; sub_categories?: string[] };
 
 export type FieldError = { code: string; field: string; problem?: string; allowed?: string[] };
 export type FeatureCheck = {
-  feature: string; label: string; status: string; required: string[]; missing: string[]; recommended: string[]; unrecognized: string[]; hint: string;
+  feature: string; label: string; status: string; required: string[]; missing: string[]; recommended: string[]; unrecognized: string[]; hint: string; warning: string;
   fix: { method: string; path: string; body_example?: Record<string, string> } | null;
 };
 
@@ -86,6 +86,11 @@ async function saveCompany(founder: Founder, input: Record<string, unknown>) {
     const value = typeof input[field] === "string" ? (input[field] as string).trim() : "";
     if (value) company[field] = value;
   }
+  const amount = Number(String(input.raise_amount ?? "").replace(/[^0-9]/g, ""));
+  if (amount > 0) company.raise_amount = amount;
+  else delete company.raise_currency; // a currency alone means nothing
+  const subs = Array.isArray(input.sub_categories) ? input.sub_categories.map(String).filter(Boolean).slice(0, 10) : [];
+  if (subs.length) company.sub_categories = subs;
   if (!company.company_name) throw new NarroError(400, "missing_field", "The company name is required.");
   const founderId = await founderRecordId(founder);
   let via = "PUT /cohorts/current/founders/{founder_id}/company";
@@ -128,7 +133,7 @@ function featureChecks(req: Record<string, unknown>): FeatureCheck[] {
     const fix = asRecord(f.fix);
     return {
       feature: String(f.feature ?? ""), label: String(f.label ?? f.feature ?? ""), status: String(f.status ?? ""),
-      required: list(f.required), missing: list(f.missing), recommended: list(f.recommended), unrecognized: list(f.unrecognized), hint: String(f.hint ?? ""),
+      required: list(f.required), missing: list(f.missing), recommended: list(f.recommended), unrecognized: list(f.unrecognized), hint: String(f.hint ?? ""), warning: String(f.warning ?? ""),
       fix: fix.method && fix.path ? { method: String(fix.method), path: String(fix.path), body_example: fix.body_example as Record<string, string> | undefined } : null,
     };
   });

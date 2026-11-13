@@ -274,6 +274,24 @@ export const advanceSandboxIntro = key("POST /sandbox/intros/{id}:advance");
 // A bad value answers 400 company_profile_invalid (err.errors[] with allowed values). Option fields (industry,
 // company_stage, legal_structure, company_size) take the slug or the label. Until deploy, treat notDeployed(err) as
 // "not available yet": PATCH /cohorts/{id}/founders/{founder_id} (updateFounderDetails) takes the same company block.
+/** CompanyProfileInput. Option fields take the slug or the label. Every field optional on PATCH; company_name required on PUT. */
+export type CompanyProfileInput = {
+  company_name?: string; industry?: string; company_stage?: string; city?: string; province?: string; country?: string;
+  summary?: string; target_market?: string; business_model?: string; website?: string;
+  problem_statement?: string; solution?: string; competitive_advantages?: string; dba?: string;
+  legal_structure?: string; company_size?: string; postal_code?: string;
+  /** Whole amount in raise_currency. Recommended for investor matching (the cheque factor). */
+  raise_amount?: number; raise_currency?: "CAD" | "USD"; // default CAD
+  /** Up to 10 of the 49 sub-category slugs (or labels): finer than industry. */
+  sub_categories?: string[];
+};
+/** A feature in GET .../requirements. warning: a missing recommended field can leave results empty (show it). */
+export type FeatureRequirement = {
+  feature: string; label: string; status: "ready" | "degraded" | "blocked"; required: string[]; missing: string[];
+  recommended: string[]; unrecognized?: string[]; hint: string; warning?: string;
+  fix?: { method: string; path: string; body_example?: Record<string, string> };
+};
+
 export const getFounderCompany = key("GET /cohorts/{id}/founders/{founder_id}/company", {fx: {id: "current"}});
 export const replaceFounderCompany = key("PUT /cohorts/{id}/founders/{founder_id}/company", {fx: {id: "current"}});
 export const updateFounderCompany = key("PATCH /cohorts/{id}/founders/{founder_id}/company", {fx: {id: "current"}});

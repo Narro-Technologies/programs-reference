@@ -415,3 +415,6 @@ ol.onboarding-steps li[data-active="true"] .link-button { background: #14202b; c
 .form-grid textarea { width: 100%; font: inherit; }
 .checklist { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 10px; }
 .checklist li { display: grid; grid-template-columns: 110px 1fr; gap: 12px; align-items: start; }
+.warning-box { border: 1px solid #f59e0b; background: #fffbeb; color: #78350f; border-radius: 10px; padding: 10px 14px; margin: 12px 0; }
+.warning-box ul { margin: 6px 0 0; padding-left: 18px; }
+.warning-text { color: #92400e; }

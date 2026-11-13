@@ -122,7 +122,10 @@ Owner decisions (2026-11-13):
 
 - Only `company_name`, `industry` and `company_stage` block investor matching and network. Customer matching also needs `target_market`.
 - `city` and `country` are recommended: without them a feature answers `degraded`, not `blocked`.
-- `raise_amount` and `sub_categories` are new recommended fields. Their shapes are not in the OpenAPI yet.
+- `raise_amount` and `sub_categories` are new recommended fields:
+  - `raise_amount` is an integer, with `raise_currency` `CAD` or `USD` (default `CAD`).
+  - `sub_categories` takes up to 10 of 49 values, as slug or label.
+- Each feature in the requirements response can carry a `warning`, for example when no location means matches may be few or none.
 
 The codes:
 

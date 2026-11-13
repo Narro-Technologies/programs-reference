@@ -525,7 +525,8 @@ async function main(): Promise<void> {
 }
 
 const COMPANY = { company_name: "Bare Robotics", industry: "technology", company_stage: "seed", city: "Toronto", province: "Ontario", country: "Canada",
-  summary: "Warehouse picking robots for mid-size retailers.", target_market: "Mid-size retailers in North America", business_model: "Per-pick subscription", website: "https://example.com" };
+  summary: "Warehouse picking robots for mid-size retailers.", target_market: "Mid-size retailers in North America", business_model: "Per-pick subscription", website: "https://example.com",
+  raise_amount: 1500000, raise_currency: "CAD", sub_categories: ["automation", "Supply Chain"] }; // a slug and a label
 
 async function companyFlow(): Promise<void> {
   const area = "readiness";
@@ -557,7 +558,11 @@ async function companyFlow(): Promise<void> {
   });
 
   // 2. Read what is missing.
-  const showReq = (r: Res | null) => { if (r && r.status < 300) rows[rows.length - 1].note = `ready=${r.body.ready}; missing=[${(r.body.missing ?? []).join(", ")}]; blocked=[${(r.body.features ?? []).filter((f: Json) => f.status === "blocked").map((f: Json) => f.feature).join(", ")}]`; };
+  const showReq = (r: Res | null) => { if (r && r.status < 300) {
+    const feats: Json[] = r.body.features ?? [];
+    const warn = feats.filter((f) => f.warning).map((f) => `${f.feature}: ${f.warning}`);
+    rows[rows.length - 1].note = `ready=${r.body.ready}; missing=[${(r.body.missing ?? []).join(", ")}]; blocked=[${feats.filter((f) => f.status === "blocked").map((f) => f.feature).join(", ")}]${warn.length ? `; warnings: ${warn.join(" | ")}` : ""}`;
+  } };
   showReq(await call({ area, op: "GET /cohorts/{id}/founders/{founder_id}/requirements", path }));
   showReq(await call({ area, op: "GET /me/requirements", token: bt }));
   await call({ area, op: "GET /cohorts/{id}/founders/{founder_id}/company", path });
@@ -568,6 +573,9 @@ async function companyFlow(): Promise<void> {
     if (r && r.status === 400) { const e = r.body?.errors ?? []; rows[rows.length - 1].note = `code=${r.body?.code}; errors=${e.map((x: Json) => `${x.field}:${x.code}${x.allowed ? `(${x.allowed.length} allowed)` : ""}`).join(", ")}`; rows[rows.length - 1].actionable = e.some((x: Json) => x.allowed) ? "yes" : rows[rows.length - 1].actionable; }
   });
 
+  // 4a. Required fields only, no location: ready but degraded, and a warning that matches may be few or none.
+  await call({ area, op: "PUT /cohorts/{id}/founders/{founder_id}/company", path, body: { company_name: COMPANY.company_name, industry: COMPANY.industry, company_stage: COMPANY.company_stage }, note: "Required only (no city or country)." });
+  showReq(await call({ area, op: "GET /cohorts/{id}/founders/{founder_id}/requirements", path, note: "Expect degraded and a location warning." }));
   // 4. Send the profile (PUT), change a subset (PATCH), and the founder's own edit (PATCH /me/company).
   await call({ area, op: "PUT /cohorts/{id}/founders/{founder_id}/company", path, body: COMPANY }).then((r) => {
     if (r && r.status < 300) rows[rows.length - 1].note = `applied=[${(r.body.applied ?? []).join(", ")}]; kept=${(r.body.kept ?? []).length}; held=${(r.body.held ?? []).length}; requirements.ready=${r.body.requirements?.ready}`;
