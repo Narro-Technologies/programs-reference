@@ -2,52 +2,66 @@
  * Founder onboarding: connect -> company profile -> readiness. Copy with view.tsx and app/api/onboarding/route.ts.
  *
  * Deployed today:
- *   POST /founder-tokens                                  connect; answers founder_state and missing_fields
- *   PATCH /cohorts/{id}/founders/{founder_id}             company and profile details (partner key, founder_tokens.mint)
- *   GET /cohorts/{id}/founders/{founder_id}/matching      matching state, next_step, account and enrichment
+ *   POST /founder-tokens                                     connect; answers founder_state, missing_fields (and company_requirements once deployed)
+ *   PATCH /cohorts/{id}/founders/{founder_id}                company block (fallback until the company routes ship)
+ *   GET /cohorts/{id}/founders/{founder_id}/matching         matching state, next_step, account and enrichment
  *
- * PENDING (announced, not deployed; 404 today). Kept behind PendingApi below so it is easy to find and swap:
- *   PUT /founders/{id}/company                            company profile write
- *   GET /founders/{id}/requirements                       what is still missing before matches, network, intros and fit work
- *   refusal code company_profile_incomplete               expected on feature calls while the company profile is incomplete
- * When a pending route 404s this screen says "not available yet" and falls back to the deployed calls. It never crashes.
+ * Company-profile contract: final, NOT DEPLOYED YET (404 today). Kept behind CompanyApi below:
+ *   PUT /cohorts/{id}/founders/{founder_id}/company           send the profile (company_name required)
+ *   GET /cohorts/{id}/founders/{founder_id}/requirements      per feature ready / degraded / blocked, missing, hint, fix
+ *   409 company_profile_incomplete                           a gated feature names the missing fields and the fix call
+ *   400 company_profile_invalid                              every bad field, with the allowed values
+ * When a company route 404s this screen says "not available yet" and falls back to the deployed calls. It never crashes.
  */
-import { getFounderMatchingStatus, getFounderRequirements, notDeployed, putFounderCompany, updateFounderDetails } from "../../../narro";
+import {
+  NarroError as ApiError,
+  getFounderMatchingStatus,
+  getFounderRequirements,
+  notDeployed,
+  replaceFounderCompany,
+  updateFounderDetails,
+} from "../../../narro";
 import { NarroError } from "@/lib/narro";
 import { asRecord, founderRecordId, live, liveToken, mintInfo } from "@/lib/portal";
 import { dataMode } from "@/lib/store";
 import type { Founder } from "@/lib/types";
 
-/** The company fields Narro's own onboarding stores (FounderDetailsUpdateInput.company in the OpenAPI). */
+/** CompanyProfileInput in the OpenAPI. Option fields take the slug or the label. */
 export const COMPANY_FIELDS = [
-  "company_name", "website", "industry", "company_stage", "city", "country", "summary",
-  "problem_statement", "solution", "target_market", "business_model", "company_size",
+  "company_name", "website", "industry", "company_stage", "city", "province", "country", "summary",
+  "target_market", "business_model", "problem_statement", "solution", "competitive_advantages", "dba",
+  "legal_structure", "company_size", "postal_code",
 ] as const;
 type CompanyField = (typeof COMPANY_FIELDS)[number];
 type Company = Partial<Record<CompanyField, string>>;
 
-// ---- PendingApi: the only place that knows about the undeployed endpoints ------------------------------------
-type Pending<T> = { available: true; data: T } | { available: false; reason: string };
-const PendingApi = {
-  async saveCompany(founderId: string, company: Company): Promise<Pending<Record<string, unknown>>> {
+export type FieldError = { code: string; field: string; problem?: string; allowed?: string[] };
+export type FeatureCheck = {
+  feature: string; label: string; status: string; required: string[]; missing: string[]; recommended: string[]; unrecognized: string[]; hint: string;
+  fix: { method: string; path: string; body_example?: Record<string, string> } | null;
+};
+
+// ---- CompanyApi: the only place that knows the company routes may not be deployed yet ----------------------
+type Maybe<T> = { available: true; data: T } | { available: false; reason: string };
+const CompanyApi = {
+  async replace(founderId: string, company: Company): Promise<Maybe<Record<string, unknown>>> {
     try {
-      return { available: true, data: asRecord(await putFounderCompany({ id: founderId, ...company })) };
+      return { available: true, data: asRecord(await replaceFounderCompany({ founder_id: founderId, ...company })) };
     } catch (error) {
-      if (notDeployed(error)) return { available: false, reason: "PUT /founders/{id}/company is not available yet (404)." };
+      if (notDeployed(error)) return { available: false, reason: "PUT /cohorts/current/founders/{founder_id}/company is not available yet (404)." };
       throw error;
     }
   },
-  async requirements(founderId: string): Promise<Pending<Record<string, unknown>>> {
+  async requirements(founderId: string): Promise<Maybe<Record<string, unknown>>> {
     try {
-      return { available: true, data: asRecord(await getFounderRequirements({ id: founderId })) };
+      return { available: true, data: asRecord(await getFounderRequirements({ founder_id: founderId })) };
     } catch (error) {
-      if (notDeployed(error)) return { available: false, reason: "GET /founders/{id}/requirements is not available yet (404)." };
+      if (notDeployed(error)) return { available: false, reason: "GET /cohorts/current/founders/{founder_id}/requirements is not available yet (404)." };
       throw error;
     }
   },
 };
 
-// What this server sent, so the checklist can say "company profile sent". The API has no read-back for company fields.
 const sent = globalThis as unknown as { __companySent?: Map<string, { at: string; fields: string[]; via: string; receipt: Record<string, unknown> }> };
 const sentMap = () => (sent.__companySent ??= new Map());
 
@@ -72,41 +86,68 @@ async function saveCompany(founder: Founder, input: Record<string, unknown>) {
     const value = typeof input[field] === "string" ? (input[field] as string).trim() : "";
     if (value) company[field] = value;
   }
-  if (!Object.keys(company).length) throw new NarroError(400, "missing_field", "Fill in at least the company name.");
+  if (!company.company_name) throw new NarroError(400, "missing_field", "The company name is required.");
   const founderId = await founderRecordId(founder);
-  const pending = await live(() => PendingApi.saveCompany(founderId, company));
-  let via = "PUT /founders/{id}/company";
+  let via = "PUT /cohorts/current/founders/{founder_id}/company";
+  let pendingReason: string | null = null;
   let receipt: Record<string, unknown>;
-  if (pending.available) receipt = pending.data;
-  else {
-    via = "PATCH /cohorts/current/founders/{founder_id}";
-    receipt = asRecord(await live(() => updateFounderDetails({ founder_id: founderId, company })));
+  try {
+    const put = await CompanyApi.replace(founderId, company);
+    if (put.available) receipt = put.data;
+    else {
+      pendingReason = put.reason;
+      via = "PATCH /cohorts/current/founders/{founder_id}";
+      receipt = asRecord(await updateFounderDetails({ founder_id: founderId, company }));
+    }
+  } catch (error) {
+    // 400 company_profile_invalid (or any validation error with field errors): hand every bad field to the form.
+    if (error instanceof ApiError && error.status === 400 && error.errors.length) {
+      return { ok: false, code: error.code, message: error.message, errors: error.errors as FieldError[], request_id: error.requestId };
+    }
+    return live(() => Promise.reject(error));
   }
   sentMap().set(founder.email, { at: new Date().toISOString(), fields: Object.keys(company), via, receipt });
-  return { via, pending_endpoint: pending.available ? null : pending.reason, receipt };
+  return { ok: true, via, pending_endpoint: pendingReason, receipt, requirements: receipt.requirements ?? null };
 }
 
 async function readiness(founder: Founder) {
   requireLive();
   const founderId = await founderRecordId(founder);
   const info = mintInfo(founder.email);
-  const requirements = await live(() => PendingApi.requirements(founderId));
+  const requirements = await live(() => CompanyApi.requirements(founderId));
   const matching = asRecord(await live(() => getFounderMatchingStatus({ founder_id: founderId })));
   const company = sentMap().get(founder.email) ?? null;
-  return { founder_id: founderId, requirements, matching, checklist: checklist(info, company, matching) };
+  const features = requirements.available ? featureChecks(requirements.data) : [];
+  return { founder_id: founderId, requirements, features, matching, checklist: checklist(info, company, matching, requirements.available ? requirements.data : null) };
 }
 
-/** The derived checklist, used until GET /founders/{id}/requirements exists. Every item names the call it comes from. */
+function featureChecks(req: Record<string, unknown>): FeatureCheck[] {
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+  return (Array.isArray(req.features) ? req.features : []).map((raw) => {
+    const f = asRecord(raw);
+    const fix = asRecord(f.fix);
+    return {
+      feature: String(f.feature ?? ""), label: String(f.label ?? f.feature ?? ""), status: String(f.status ?? ""),
+      required: list(f.required), missing: list(f.missing), recommended: list(f.recommended), unrecognized: list(f.unrecognized), hint: String(f.hint ?? ""),
+      fix: fix.method && fix.path ? { method: String(fix.method), path: String(fix.path), body_example: fix.body_example as Record<string, string> | undefined } : null,
+    };
+  });
+}
+
+/** The checklist. With the requirements route it is the API's answer; without it, derived from the mint and the matching status. */
 function checklist(
   info: ReturnType<typeof mintInfo>,
   company: { fields: string[]; receipt: Record<string, unknown> } | null,
   matching: Record<string, unknown>,
+  req: Record<string, unknown> | null,
 ): CheckItem[] {
   const next = asRecord(matching.next_step);
   const account = asRecord(matching.account);
   const enrichment = asRecord(matching.enrichment);
   const held = Array.isArray(company?.receipt.held) ? (company?.receipt.held as string[]) : [];
   const state = String(matching.state ?? "");
+  const mintReq = info?.company_requirements ?? null;
+  const reqMissing = req ? (Array.isArray(req.missing) ? req.missing.map(String) : []) : mintReq?.missing ?? null;
   return [
     {
       id: "connected",
@@ -118,13 +159,15 @@ function checklist(
       id: "intake_fields",
       label: "Intake profile fields (missing_fields)",
       state: !info ? "unknown" : info.missing_fields.length ? "todo" : "done",
-      detail: !info ? "Connect first." : info.missing_fields.length ? `Narro still lacks: ${info.missing_fields.join(", ")}. Send them in profile on the next POST /founder-tokens.` : "Nothing missing for your intake policy.",
+      detail: !info ? "Connect first." : info.missing_fields.length ? `Your intake policy still lacks: ${info.missing_fields.join(", ")}.` : "Nothing missing for your intake policy.",
     },
     {
       id: "company",
-      label: "Company profile sent",
-      state: company ? (held.length ? "waiting" : "done") : "todo",
-      detail: company ? (held.length ? `Held until the founder's Narro account exists: ${held.join(", ")}` : `Sent: ${company.fields.join(", ")}`) : "Send the company step. The API has no read-back, so this only knows what this server sent.",
+      label: "Company profile: required fields",
+      state: reqMissing ? (reqMissing.length ? "todo" : held.length ? "waiting" : "done") : company ? "done" : "todo",
+      detail: reqMissing
+        ? reqMissing.length ? `Missing: ${reqMissing.join(", ")}. ${String(req?.hint ?? mintReq?.hint ?? "")}`.trim() : held.length ? `Held until the founder's Narro account exists: ${held.join(", ")}` : "Every required field is there."
+        : company ? `Sent: ${company.fields.join(", ")} (requirements route not available yet, so this only knows what this server sent).` : "Send the company step.",
     },
     {
       id: "account",
@@ -140,7 +183,7 @@ function checklist(
     },
     {
       id: "matches",
-      label: "Matches ready: investors, fit, network and intros work",
+      label: "Matches ready (matching status)",
       state: state === "ready" ? "done" : state === "failed" || state === "paused" ? "todo" : state ? "waiting" : "unknown",
       detail: `${String(matching.message ?? "")} ${next.action ? `Next: ${String(next.action)}${next.detail ? ` (${String(next.detail)})` : ""}.` : ""}`.trim() || "No matching status.",
     },

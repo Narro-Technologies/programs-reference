@@ -4,26 +4,41 @@ import { FeatureFrame, Split, postFeature } from "@/features/feature-frame";
 import { useState } from "react";
 
 type CheckItem = { id: string; label: string; state: "done" | "todo" | "waiting" | "unknown"; detail: string };
+type FeatureCheck = { feature: string; label: string; status: string; required: string[]; missing: string[]; recommended: string[]; unrecognized: string[]; hint: string; fix: { method: string; path: string } | null };
 type Readiness = {
   founder_id: string;
   requirements: { available: true; data: Record<string, unknown> } | { available: false; reason: string };
+  features: FeatureCheck[];
   matching: Record<string, unknown>;
   checklist: CheckItem[];
 };
-type Connected = { founder_id: string; mint: { founder_state: string; missing_fields: string[]; dropped_fields: string[]; account_state: string } | null };
+type Connected = {
+  founder_id: string;
+  mint: { founder_state: string; missing_fields: string[]; dropped_fields: string[]; account_state: string; company_requirements: { ready: boolean; missing: string[]; blocked: string[]; hint: string } | null } | null;
+};
+type FieldError = { code: string; field: string; problem?: string; allowed?: string[] };
+type Saved = { ok: boolean; via?: string; pending_endpoint?: string | null; message?: string; errors?: FieldError[] };
 
-const FIELDS: { id: string; label: string; long?: boolean; placeholder?: string }[] = [
+// Option lists from the company-profile contract. The API takes the slug or the label.
+const INDUSTRY = ["technology", "professional_services", "healthcare", "biotech_life_sciences", "fintech", "education", "consumer", "retail", "manufacturing", "industrial_logistics", "energy", "climate_sustainability", "media", "telecommunications", "real_estate", "construction", "transportation_mobility", "food_beverage", "hospitality_travel", "agriculture", "government_public_sector", "nonprofit_social_enterprise", "legal_services", "other"];
+const STAGE = ["pre_seed", "seed", "series_a", "series_b", "growth", "profitable", "other"];
+
+// Which fields are required comes from GET .../requirements (features[].required). This is only the fallback
+// until that route answers: the fields that block investor matching and network.
+const FALLBACK_REQUIRED = ["company_name", "industry", "company_stage"];
+const FIELDS: { id: string; label: string; long?: boolean; placeholder?: string; options?: string[] }[] = [
   { id: "company_name", label: "Company name" },
-  { id: "website", label: "Website", placeholder: "https://" },
-  { id: "industry", label: "Industry" },
-  { id: "company_stage", label: "Stage", placeholder: "idea, pre_seed, seed, series_a, later" },
+  { id: "industry", label: "Industry", options: INDUSTRY },
+  { id: "company_stage", label: "Stage", options: STAGE },
   { id: "city", label: "City" },
+  { id: "province", label: "Province / state" },
   { id: "country", label: "Country" },
+  { id: "website", label: "Website", placeholder: "https://" },
   { id: "summary", label: "One-paragraph summary", long: true },
-  { id: "problem_statement", label: "Problem", long: true },
-  { id: "solution", label: "Solution", long: true },
   { id: "target_market", label: "Target market", long: true },
   { id: "business_model", label: "Business model", long: true },
+  { id: "problem_statement", label: "Problem", long: true },
+  { id: "solution", label: "Solution", long: true },
 ];
 
 const MARK: Record<CheckItem["state"], string> = { done: "Done", todo: "To do", waiting: "In progress", unknown: "Unknown" };
@@ -33,8 +48,13 @@ export function OnboardingView({ email, company }: { email: string; company: str
   const [pending, setPending] = useState("");
   const [connected, setConnected] = useState<Connected | null>(null);
   const [values, setValues] = useState<Record<string, string>>({ company_name: company });
-  const [saved, setSaved] = useState<{ via: string; pending_endpoint: string | null } | null>(null);
+  const [saved, setSaved] = useState<Saved | null>(null);
+  const fieldErrors = Object.fromEntries((saved?.errors ?? []).map((e) => [e.field.replace(/^company\./, ""), e]));
   const [ready, setReady] = useState<Readiness | null>(null);
+  // field -> the features that require it, from the API when it answers, else the fallback.
+  const requiredBy: Record<string, string[]> = {};
+  if (ready?.features.length) for (const f of ready.features) for (const field of f.required) (requiredBy[field] ??= []).push(f.label);
+  else for (const field of FALLBACK_REQUIRED) requiredBy[field] = ["investor matching", "network"];
 
   function run<T>(action: string, extra: Record<string, unknown>, done: (data: T) => void, report: (d: unknown) => void, fail: (e: unknown) => void) {
     setPending(action);
@@ -50,7 +70,7 @@ export function OnboardingView({ email, company }: { email: string; company: str
       title="Connect a founder, send the company, check readiness"
       lede={`The order every integration follows for ${email}: connect (founder token), company profile, then readiness. Matches, investor fit, network and intros only have something to say once readiness is green.`}
       files={["src/features/onboarding/server.ts", "src/features/onboarding/view.tsx", "src/app/api/onboarding/route.ts"]}
-      endpoints={["POST /founder-tokens", "PATCH /cohorts/current/founders/{founder_id}", "GET /cohorts/current/founders/{founder_id}/matching", "PUT /founders/{id}/company (pending)", "GET /founders/{id}/requirements (pending)"]}
+      endpoints={["POST /founder-tokens", "PUT /cohorts/current/founders/{founder_id}/company (not deployed yet)", "GET /cohorts/current/founders/{founder_id}/requirements (not deployed yet)", "PATCH /cohorts/current/founders/{founder_id} (fallback)", "GET /cohorts/current/founders/{founder_id}/matching"]}
     >
       {(report, fail) => (
         <Split
@@ -73,6 +93,9 @@ export function OnboardingView({ email, company }: { email: string; company: str
                       Connected as {connected.founder_id}. State {connected.mint?.founder_state || "?"}.
                       {connected.mint?.missing_fields.length ? ` Still missing: ${connected.mint.missing_fields.join(", ")}.` : " No intake fields missing."}
                       {connected.mint?.dropped_fields.length ? ` Not stored: ${connected.mint.dropped_fields.join(", ")}.` : ""}
+                      {connected.mint?.company_requirements && !connected.mint.company_requirements.ready
+                        ? ` Company profile: blocked for ${connected.mint.company_requirements.blocked.join(", ")} until ${connected.mint.company_requirements.missing.join(", ")} are sent.`
+                        : ""}
                     </div>
                   ) : null}
                   <div className="actions">
@@ -86,26 +109,36 @@ export function OnboardingView({ email, company }: { email: string; company: str
               {step === 2 ? (
                 <>
                   <h2>2. Company profile</h2>
-                  <p className="quiet">Matching, fit and network read the founder&apos;s company. Send what you know; every field is optional and values the founder or Narro already hold are not overwritten.</p>
+                  <p className="quiet">Matching, fit, network and intros read the founder&apos;s company profile. Fields marked * are required by at least one feature (hover for which): without them that feature answers 409 company_profile_incomplete. The rest are recommended: a feature works without them but is <em>degraded</em>. {ready?.features.length ? "Marks come from the requirements route." : "Marks are the fallback until the requirements route answers; check readiness to load the real list."} Values the founder or Narro already hold are never overwritten.</p>
                   <div className="form-grid">
                     {FIELDS.map((field) => (
                       <div className="field" key={field.id} style={field.long ? { gridColumn: "1 / -1" } : undefined}>
-                        <label htmlFor={`co-${field.id}`}>{field.label}</label>
-                        {field.long ? (
+                        <label htmlFor={`co-${field.id}`} title={requiredBy[field.id] ? `Required by ${requiredBy[field.id].join(", ")}` : "Recommended or optional"}>{field.label}{requiredBy[field.id] ? " *" : ""}</label>
+                        {field.options ? (
+                          <select id={`co-${field.id}`} value={values[field.id] ?? ""} onChange={(e) => setValues({ ...values, [field.id]: e.target.value })}>
+                            <option value="">Choose…</option>
+                            {field.options.map((o) => <option key={o} value={o}>{o.replace(/_/g, " ")}</option>)}
+                          </select>
+                        ) : field.long ? (
                           <textarea id={`co-${field.id}`} rows={2} value={values[field.id] ?? ""} onChange={(e) => setValues({ ...values, [field.id]: e.target.value })} />
                         ) : (
                           <input id={`co-${field.id}`} value={values[field.id] ?? ""} placeholder={field.placeholder} onChange={(e) => setValues({ ...values, [field.id]: e.target.value })} />
                         )}
+                        {fieldErrors[field.id] ? (
+                          <span className="error">{fieldErrors[field.id].problem ?? fieldErrors[field.id].code}{fieldErrors[field.id].allowed?.length ? ` Allowed: ${fieldErrors[field.id].allowed!.join(", ")}.` : ""}</span>
+                        ) : null}
                       </div>
                     ))}
                   </div>
-                  {saved ? (
+                  {saved && !saved.ok ? (
+                    <p className="error">{saved.message} Nothing was saved. Fix the fields marked above (company_profile_invalid lists every bad field at once).</p>
+                  ) : saved ? (
                     <p className={saved.pending_endpoint ? "quiet" : "ok"}>
                       Saved with {saved.via}.{saved.pending_endpoint ? ` The company-profile endpoint is not available yet, so the deployed PATCH was used. (${saved.pending_endpoint})` : ""}
                     </p>
                   ) : null}
                   <div className="actions">
-                    <button className="primary" type="button" disabled={Boolean(pending) || !values.company_name?.trim()} onClick={() => run<{ via: string; pending_endpoint: string | null }>("company", values, (d) => { setSaved(d); setStep(3); }, report, fail)}>
+                    <button className="primary" type="button" disabled={Boolean(pending) || !values.company_name?.trim()} onClick={() => run<Saved>("company", values, (d) => { setSaved(d); if (d.ok) setStep(3); }, report, fail)}>
                       {pending === "company" ? "Saving…" : "Save company"}
                     </button>
                   </div>
@@ -119,10 +152,20 @@ export function OnboardingView({ email, company }: { email: string; company: str
                   {ready ? (
                     <>
                       {ready.requirements.available ? (
-                        <details className="panel response" open>
-                          <summary>GET /founders/{"{id}"}/requirements</summary>
-                          <pre>{JSON.stringify(ready.requirements.data, null, 2)}</pre>
-                        </details>
+                        <table className="table-card">
+                          <thead><tr><th>Feature</th><th>Status</th><th>Required, missing</th><th>Recommended, missing</th><th>What to do</th></tr></thead>
+                          <tbody>
+                            {ready.features.map((f) => (
+                              <tr key={f.feature}>
+                                <td>{f.label}</td>
+                                <td><span className="status-chip" data-open={f.status === "blocked" ? "true" : f.status === "ready" ? "false" : undefined}>{f.status}</span></td>
+                                <td>{f.missing.join(", ") || "-"}</td>
+                                <td className="quiet">{f.recommended.join(", ") || "-"}{f.unrecognized.length ? ` (not usable: ${f.unrecognized.join(", ")})` : ""}</td>
+                                <td className="quiet">{f.hint}{f.fix ? ` ${f.fix.method} ${f.fix.path}` : ""}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
                       ) : (
                         <p className="quiet"><strong>Requirements endpoint: not available yet.</strong> {ready.requirements.reason} The checklist below is derived from the founder token answer and the matching status.</p>
                       )}
@@ -134,7 +177,7 @@ export function OnboardingView({ email, company }: { email: string; company: str
                           </li>
                         ))}
                       </ul>
-                      {ready.matching.synthetic ? <p className="quiet">Sandbox: matching is synthetic and instant, so this reads ready even for a founder with no company data. Live founders go through queued, enriching and curating first.</p> : null}
+                      {ready.matching.synthetic ? <p className="quiet">Sandbox: matches are synthetic and instant once the company profile is complete. Until the company routes are deployed the sandbox still reads ready without it; live founders also go through queued, enriching and curating.</p> : null}
                     </>
                   ) : <p className="quiet">Check readiness to load the checklist.</p>}
                   <div className="actions">
@@ -152,10 +195,10 @@ export function OnboardingView({ email, company }: { email: string; company: str
               <ul className="quiet">
                 <li>Program email and consent (or terms evidence): without them no founder token, so nothing works.</li>
                 <li>The intake fields your program&apos;s policy asks for: listed in <code>missing_fields</code> on every mint.</li>
-                <li>Company details: name, website, industry, stage, location and a summary give matching and fit something to read.</li>
+                <li>Company profile. Required (blocked without): company name, industry and stage for investor matching and network; plus target market for customer matching. Recommended (degraded without): city, country, province, summary, website, raise amount, sub-categories. The requirements route is the source of truth: read it, do not hard-code this list.</li>
                 <li>In live, an email the founder verifies and, for public research, their opt-in. <code>next_step.action</code> says which: <code>verify_email</code>, <code>founder_consent</code>, <code>add_profile</code>.</li>
               </ul>
-              <p className="quiet">Until matches are ready, investor lists can be empty and fit, network and intros have nothing to work on. Listen for <code>matches.published</code> instead of polling.</p>
+              <p className="quiet">A feature called before its fields are there answers <code>409 company_profile_incomplete</code> with the missing fields and the exact fix call. Then matches are prepared; listen for <code>matches.published</code> instead of polling.</p>
             </>
           }
         />

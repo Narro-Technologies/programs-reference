@@ -18,6 +18,11 @@ type Spec = { q?: string[]; h?: Record<string, string>; fx?: Record<string, stri
 export class NarroError extends Error {
   code: string; fix: string | null; status: number; requestId: string | null; retryAfter: number | null;
   category: string | null = null; field: string | null = null; nextStep: { label?: string; href?: string } | string | null = null; body: unknown = null;
+  /** company_profile_incomplete (409): the feature refused, the required fields it lacks, recommended ones, and the exact call that fixes it. */
+  feature: string | null = null; missing: string[] = []; recommended: string[] = []; hint: string | null = null; docsUrl: string | null = null;
+  fixCall: { method: string; path: string; body_example?: Record<string, string> } | null = null;
+  /** company_profile_invalid (400) and other validation errors: every bad field, with the allowed values for option fields. */
+  errors: { code: string; field: string; problem?: string; allowed?: string[] }[] = [];
   constructor(code: string, message: string, fix: string | null, status: number, requestId: string | null, retryAfter: number | null = null) {
     super(message);
     this.name = "NarroError"; this.code = code; this.fix = fix; this.status = status; this.requestId = requestId; this.retryAfter = retryAfter;
@@ -45,8 +50,11 @@ function toError(res: Response, d: any): NarroError {
   // The problem body (RFC 9457): next_step is { label, href } or a step id; field and detail appear in detailed environments.
   const next = d?.next_step ?? null;
   const nextLabel = typeof next === "string" ? next : next?.label ? `${next.label}${next.href ? ` (${next.href})` : ""}` : null;
-  const err = new NarroError(code, String(e.message ?? d?.detail ?? d?.message ?? d?.title ?? res.statusText), nextLabel ?? FIX[res.status] ?? null, res.status, requestId, retryAfter);
+  const err = new NarroError(code, String(e.message ?? d?.detail ?? d?.hint ?? d?.message ?? d?.title ?? res.statusText), d?.hint ?? nextLabel ?? FIX[res.status] ?? null, res.status, requestId, retryAfter);
   err.category = d?.category ?? null; err.field = d?.field ?? null; err.nextStep = next; err.body = d;
+  err.feature = d?.feature ?? null; err.hint = d?.hint ?? null; err.docsUrl = d?.docs_url ?? null;
+  err.missing = Array.isArray(d?.missing) ? d.missing.map(String) : []; err.recommended = Array.isArray(d?.recommended) ? d.recommended.map(String) : [];
+  err.fixCall = d?.fix && typeof d.fix === "object" ? d.fix : null; err.errors = Array.isArray(d?.errors) ? d.errors : [];
   return err;
 }
 
@@ -260,13 +268,20 @@ export const getSandboxWorkspace = key("GET /sandbox/workspace");
 export const triggerSandboxEvent = key("POST /sandbox/events:trigger");
 export const advanceSandboxIntro = key("POST /sandbox/intros/{id}:advance");
 
-// ---- PENDING: announced, NOT deployed yet (they answer 404 today). Not in the published OpenAPI. --------------
-// A company-profile write and a requirements (readiness) read. The final paths and shapes may change; check the
-// OpenAPI before relying on them. Callers must treat notDeployed(err) as "not available yet", never as a crash.
-// Until then, PATCH /cohorts/current/founders/{founder_id} (updateFounderDetails) carries the same company fields.
-// A refusal for an incomplete company profile is expected to use the code company_profile_incomplete.
-export const putFounderCompany = key("PUT /founders/{id}/company");
-export const getFounderRequirements = key("GET /founders/{id}/requirements");
+// ---- Company profile and requirements. Contract final, NOT DEPLOYED YET (404 until it ships). ----------------
+// Matching, network, investor fit and intros read the founder's company profile. A gated call made while a required
+// field is missing answers 409 company_profile_incomplete (err.feature, err.missing, err.hint, err.fixCall).
+// A bad value answers 400 company_profile_invalid (err.errors[] with allowed values). Option fields (industry,
+// company_stage, legal_structure, company_size) take the slug or the label. Until deploy, treat notDeployed(err) as
+// "not available yet": PATCH /cohorts/{id}/founders/{founder_id} (updateFounderDetails) takes the same company block.
+export const getFounderCompany = key("GET /cohorts/{id}/founders/{founder_id}/company", {fx: {id: "current"}});
+export const replaceFounderCompany = key("PUT /cohorts/{id}/founders/{founder_id}/company", {fx: {id: "current"}});
+export const updateFounderCompany = key("PATCH /cohorts/{id}/founders/{founder_id}/company", {fx: {id: "current"}});
+export const getFounderRequirements = key("GET /cohorts/{id}/founders/{founder_id}/requirements", {fx: {id: "current"}});
+export const getCohortRequirements = key("GET /cohorts/{id}/requirements", {fx: {id: "current"}});
+export const getMyCompany = founder("GET /me/company");
+export const updateMyCompany = founder("PATCH /me/company");
+export const getMyRequirements = founder("GET /me/requirements");
 /** Signed-link replies. Narro hosts these for the connector or investor. A program reads status; it does not call them. */
 export const acceptConnectorIntro = key("POST /connector/intros/{id}:accept", { anon: 1, pub: 1 });
 export const declineConnectorIntro = key("POST /connector/intros/{id}:decline", { anon: 1, pub: 1 });

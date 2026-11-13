@@ -77,8 +77,7 @@ const LIVE: Record<string, string> = {
   billing: "Test keys are never billed: charges and usage stay empty in sandbox. Live shows real intro charges.",
   widgets: "Widgets are not open to partners yet (docs: Quickstart step 7).",
   public: "Same public routes in live; they answer generically on purpose so codes and emails cannot be probed.",
-  readiness: "Sandbox matching is instant and ignores what the founder provided. In live, an empty company record means enrichment has little to work from; the docs do not say which fields matching needs.",
-  pending: "Not deployed yet. When it ships, check the docs for the live behaviour.",
+  readiness: "Company-profile contract (not deployed on 2026-11-13): the sandbox blocks exactly like live. Gated calls answer 409 company_profile_incomplete until the required fields are sent; production keeps the code, missing fields, hint and fix. In live, match lists refuse only while the first page is empty.",
 };
 
 // ---------- the OpenAPI document and a small schema checker -----------------------------------------------
@@ -240,7 +239,8 @@ function judge(spec: CallSpec, res: Res): void {
   if (spec.expected && (!spec.expected.status || spec.expected.status.includes(res.status))) verdict = "EXPECTED";
   else if ((spec.expect ?? []).includes(res.status) || (ok2xx && !spec.expect)) verdict = schema === "ok" || schema === "problem ok" || schema === "-" || schema === "no schema for status" ? "PASS" : "FAIL";
   else verdict = "FAIL";
-  if (spec.area === "pending" && res.status === 404) verdict = "PENDING";
+  // A route that is not in the published OpenAPI yet and answers 404 is announced, not deployed.
+  if (!op && res.status === 404) verdict = "PENDING";
   const note = [spec.expected && verdict === "EXPECTED" ? spec.expected.why : "", spec.note ?? ""].filter(Boolean).join(" ");
   record(spec, res.status, code, message, verdict, schema, actionable, note, requestId);
   if (process.env.CHECK_VERBOSE && verdict === "FAIL") console.error(`  ${spec.op} -> ${res.status} ${redact(JSON.stringify(res.body)).slice(0, 600)}`);
@@ -296,7 +296,7 @@ async function main(): Promise<void> {
   const minted = await call({ area: "founders", op: "POST /founder-tokens",
     body: { program_email: email, consent: { accepted: true, text_version: CONSENT_VERSION },
       profile: { display_name: "Check Founder", company_name: "Check Robotics", role: "ceo", stage: "seed", sector: ["Robotics"], website: "https://example.com", location: "Toronto, Canada" },
-      company: { company_name: "Check Robotics", industry: "Robotics", company_stage: "seed", city: "Toronto", country: "Canada", summary: "Warehouse picking robots for mid-size retailers.", website: "https://example.com" } },
+      company: { company_name: "Check Robotics", industry: "technology", company_stage: "seed", target_market: "Mid-size retailers in North America", city: "Toronto", country: "Canada", summary: "Warehouse picking robots for mid-size retailers.", website: "https://example.com" } },
     note: "Creates a founder in the key's sandbox workspace (enroll mode)." });
   const token = first(minted, (b) => b.token);
   const founderId = first(minted, (b) => b.founder_id);
@@ -316,12 +316,7 @@ async function main(): Promise<void> {
     await call({ area: "company", op: "PATCH /cohorts/{id}/founders/{founder_id}", path: { id: "current", founder_id: founderId },
       body: { company: { problem_statement: "Retail warehouses cannot afford automation.", solution: "Robots leased per pick.", target_market: "US and Canada mid-size retailers", business_model: "Per-pick subscription", company_size: "2-10" } },
       note: "Documented only in the OpenAPI (not on the docs site)." });
-    // Endpoints a backend team is adding (not deployed). PENDING when they 404.
-    await call({ area: "pending", op: "PUT /founders/{id}/company", path: { id: founderId }, body: { company_name: "Check Robotics" }, note: "Planned company-profile endpoint." });
-    await call({ area: "pending", op: "GET /founders/{id}/requirements", path: { id: founderId }, note: "Planned requirements/readiness endpoint." });
-  } else {
-    for (const op of ["PATCH /cohorts/{id}/founders/{founder_id}", "PUT /founders/{id}/company", "GET /founders/{id}/requirements"]) blocked("company", op, "no founder (founder token failed)");
-  }
+  } else blocked("company", "PATCH /cohorts/{id}/founders/{founder_id}", "no founder (founder token failed)");
 
   if (!token) {
     console.error("No founder token: founder steps are BLOCKED.");
@@ -337,23 +332,9 @@ async function main(): Promise<void> {
     await call({ area: "matching", op: "POST /cohorts/{id}/founders/{founder_id}/matching:refresh", path: { id: "current", founder_id: founderId },
       expect: [202, 409], note: "Once a day; 409 before refresh_available_at." });
   }
-  // A bare founder: email and consent only, no company or profile. What does Narro say is missing?
-  const bare = await call({ area: "readiness", op: "POST /founder-tokens", body: { program_email: `bare.${RUN}@sandbox.invalid`, consent: { accepted: true, text_version: CONSENT_VERSION } },
-    note: "Bare founder: no profile, no company." });
-  if (bare && bare.status < 300) {
-    rows[rows.length - 1].note += ` missing_fields=[${(bare.body.missing_fields ?? []).join(", ")}]`;
-    const bt = bare.body.token as string;
-    const st = await call({ area: "readiness", op: "GET /me/matches/status", token: bt });
-    if (st && st.status < 300) rows[rows.length - 1].note = `Bare founder: state=${st.body.state}; next_step=${st.body.next_step?.action}; enrichment=${st.body.enrichment?.status}; investors=${st.body.matches?.investors}; "${st.body.message ?? ""}"`;
-    const li = await call({ area: "readiness", op: "GET /me/investors", token: bt, query: { limit: 25 } });
-    if (li && li.status < 300) rows[rows.length - 1].note = `Bare founder: ${li.body.data?.length ?? 0} investors on the first page`;
-    const ref = first(li, (b) => b.data?.[0]?.id);
-    if (ref) {
-      const fit = await call({ area: "readiness", op: "GET /me/investors/{ref}/fit", token: bt, path: { ref } });
-      if (fit && fit.status < 300) rows[rows.length - 1].note = `Bare founder fit: ${fit.body.fit?.label ?? fit.body.fit?.value ?? JSON.stringify(fit.body.fit)}; score=${fit.body.score}; concerns=${JSON.stringify(fit.body.concerns ?? []).slice(0, 160)}`;
-    }
-    await call({ area: "readiness", op: "POST /network/meet-first", token: bt, body: { limit: 3 } }).then((r) => { if (r && r.status < 300) rows[rows.length - 1].note = `Bare founder network: ${JSON.stringify(r.body).length} bytes, ${(r.body.results ?? r.body.data ?? []).length} results`; });
-  }
+  // Blocked, then ready: a founder created with an email only is refused on gated features until the company profile is complete.
+  // Company-profile contract (final, not deployed on 2026-11-13): the company routes 404 -> PENDING; an ungated 200 -> PENDING.
+  await companyFlow();
   await F({ area: "founders", op: "GET /me/account" });
   const account = rows.length;
 
@@ -540,6 +521,65 @@ async function main(): Promise<void> {
   if (process.env.CHECK_RESET === "1") { rows.pop(); await call({ area: "sandbox", op: "POST /sandbox:reset", expect: [202] }); }
   await call({ area: "sandbox", op: "GET /sandbox/workspace", note: "After the run: founders this key connected." }).then((r) => {
     if (r && r.status < 300) rows[rows.length - 1].note += ` founders=${r.body.founders}, expires_at=${r.body.expires_at}`;
+  });
+}
+
+const COMPANY = { company_name: "Bare Robotics", industry: "technology", company_stage: "seed", city: "Toronto", province: "Ontario", country: "Canada",
+  summary: "Warehouse picking robots for mid-size retailers.", target_market: "Mid-size retailers in North America", business_model: "Per-pick subscription", website: "https://example.com" };
+
+async function companyFlow(): Promise<void> {
+  const area = "readiness";
+  const bare = await call({ area, op: "POST /founder-tokens", body: { program_email: `bare.${RUN}@sandbox.invalid`, consent: { accepted: true, text_version: CONSENT_VERSION } },
+    note: "Bare founder: email and consent only." });
+  if (!bare || bare.status >= 300) { blocked(area, "GET /cohorts/{id}/founders/{founder_id}/requirements", "the bare founder was not created"); return; }
+  const cr = bare.body.company_requirements;
+  rows[rows.length - 1].note += cr ? ` company_requirements: ready=${cr.ready}, blocked=[${(cr.blocked ?? []).join(", ")}], missing=[${(cr.missing ?? []).join(", ")}]` : " (no company_requirements: contract not deployed)";
+  const bt = bare.body.token as string;
+  const fid = bare.body.founder_id as string;
+  const path = { id: "current", founder_id: fid };
+
+  // 1. Gated before the profile: 409 company_profile_incomplete with missing fields and the fix call.
+  const gate = async (op: string, spec: Partial<CallSpec>) => {
+    const r = await call({ area, op, token: bt, expect: [409], ...spec } as CallSpec);
+    const row = rows[rows.length - 1];
+    if (!r) return;
+    if (r.status === 409 && r.body?.code === "company_profile_incomplete") {
+      row.note = `blocked as it should be: feature=${r.body.feature}; missing=[${(r.body.missing ?? []).join(", ")}]; fix=${r.body.fix?.method ?? "?"} ${r.body.fix?.path ?? "?"}${r.body.docs_url ? "; docs_url" : ""}`;
+      row.actionable = r.body.missing?.length && r.body.fix?.path ? "yes" : "partial";
+    } else if (r.status < 300) {
+      row.verdict = "PENDING"; row.note = "Not gated yet: the sandbox answers without a company profile (company-profile contract not deployed).";
+    }
+  };
+  await gate("POST /matches", { body: { limit: 3 } });
+  await gate("POST /network/meet-first", { body: { limit: 3 } });
+  await call({ area, op: "GET /me/matches/status", token: bt }).then((r) => {
+    if (r && r.status < 300) rows[rows.length - 1].note = `state=${r.body.state}; reason=${r.body.reason ?? "-"}; next_step=${r.body.next_step?.action}`;
+  });
+
+  // 2. Read what is missing.
+  const showReq = (r: Res | null) => { if (r && r.status < 300) rows[rows.length - 1].note = `ready=${r.body.ready}; missing=[${(r.body.missing ?? []).join(", ")}]; blocked=[${(r.body.features ?? []).filter((f: Json) => f.status === "blocked").map((f: Json) => f.feature).join(", ")}]`; };
+  showReq(await call({ area, op: "GET /cohorts/{id}/founders/{founder_id}/requirements", path }));
+  showReq(await call({ area, op: "GET /me/requirements", token: bt }));
+  await call({ area, op: "GET /cohorts/{id}/founders/{founder_id}/company", path });
+  await call({ area, op: "GET /me/company", token: bt });
+
+  // 3. A bad value: 400 company_profile_invalid lists every bad field with the allowed values, and writes nothing.
+  await call({ area, op: "PUT /cohorts/{id}/founders/{founder_id}/company", path, body: { company_name: "Bare Robotics", industry: "Robots and things", company_stage: "Series Z" }, expect: [400] }).then((r) => {
+    if (r && r.status === 400) { const e = r.body?.errors ?? []; rows[rows.length - 1].note = `code=${r.body?.code}; errors=${e.map((x: Json) => `${x.field}:${x.code}${x.allowed ? `(${x.allowed.length} allowed)` : ""}`).join(", ")}`; rows[rows.length - 1].actionable = e.some((x: Json) => x.allowed) ? "yes" : rows[rows.length - 1].actionable; }
+  });
+
+  // 4. Send the profile (PUT), change a subset (PATCH), and the founder's own edit (PATCH /me/company).
+  await call({ area, op: "PUT /cohorts/{id}/founders/{founder_id}/company", path, body: COMPANY }).then((r) => {
+    if (r && r.status < 300) rows[rows.length - 1].note = `applied=[${(r.body.applied ?? []).join(", ")}]; kept=${(r.body.kept ?? []).length}; held=${(r.body.held ?? []).length}; requirements.ready=${r.body.requirements?.ready}`;
+  });
+  await call({ area, op: "PATCH /cohorts/{id}/founders/{founder_id}/company", path, body: { company_stage: "Seed", industry: "Technology" }, note: "Option fields by label." });
+  await call({ area, op: "PATCH /me/company", token: bt, body: { summary: "Warehouse picking robots, leased per pick." } });
+
+  // 5. Ready, and the features answer.
+  showReq(await call({ area, op: "GET /cohorts/{id}/founders/{founder_id}/requirements", path }));
+  await call({ area, op: "POST /matches", token: bt, body: { limit: 3 }, note: "After the profile: matches work." }).then((r) => { if (r && r.status < 300) rows[rows.length - 1].note = `After the profile: ${(r.body.matches ?? []).length} matches`; });
+  await call({ area, op: "GET /cohorts/{id}/requirements", path: { id: "current" } }).then((r) => {
+    if (r && r.status < 300) rows[rows.length - 1].note = `cohort: ready=${r.body.ready}; founders=${r.body.founders}; needing data=${(r.body.founders_needing_data ?? []).length}`;
   });
 }
 

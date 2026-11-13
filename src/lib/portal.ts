@@ -171,7 +171,12 @@ export async function liveToken(founder: Founder): Promise<string> {
   });
 }
 
-export type MintInfo = { founder_id: string; founder_state: string; missing_fields: string[]; dropped_fields: string[]; account_state: string; minted_at: string };
+export type CompanyRequirementsSummary = { ready: boolean; missing: string[]; blocked: string[]; hint: string; href: string };
+export type MintInfo = {
+  founder_id: string; founder_state: string; missing_fields: string[]; dropped_fields: string[]; account_state: string; minted_at: string;
+  /** Company profile requirements after this mint (company-profile contract; absent until it is deployed). */
+  company_requirements: CompanyRequirementsSummary | null;
+};
 const mintInfos = globalThis as unknown as { __founderMintInfo?: Map<string, MintInfo> };
 
 /** What the last POST /founder-tokens said about this founder: state, and the intake fields Narro still lacks. Never the token. */
@@ -185,6 +190,12 @@ function noteMint(email: string, minted: Record<string, unknown>): void {
     dropped_fields: list(minted.dropped_fields),
     account_state: String(asRecord(minted.account).state ?? ""),
     minted_at: new Date().toISOString(),
+    company_requirements: minted.company_requirements && typeof minted.company_requirements === "object"
+      ? (() => {
+          const r = asRecord(minted.company_requirements);
+          return { ready: r.ready === true, missing: list(r.missing), blocked: list(r.blocked), hint: String(r.hint ?? ""), href: String(r.href ?? "") };
+        })()
+      : null,
   });
 }
 

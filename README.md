@@ -20,7 +20,7 @@ Everything you need to integrate the [Narro Programs API](https://thenarro.com/d
 
 | Works today | Not deployed yet | Watch out |
 | --- | --- | --- |
-| Founder tokens, matching status, investor and customer directories, all 7 investor research reads, matches, network (7 questions), intros, pipeline, questions, rounds, events, records, modules, deliverables, intake, roster, codes, webhooks and sandbox controls | `PUT /founders/{id}/company` and `GET /founders/{id}/requirements` (404). The refusal code `company_profile_incomplete` | 14 working routes are only in the OpenAPI, not on the docs site. Validation errors are generic (no `field`). In the sandbox, matching is instant whatever the founder provided |
+| Founder tokens, matching status, investor and customer directories, all 7 investor research reads, matches, network (7 questions), intros, pipeline, questions, rounds, events, records, modules, deliverables, intake, roster, codes, webhooks and sandbox controls | The company-profile contract (final, 404 until deployed): `GET/PUT/PATCH /cohorts/{id}/founders/{founder_id}/company`, `GET …/requirements`, `GET /cohorts/{id}/requirements`, `GET/PATCH /me/company`, `GET /me/requirements`, and the codes `company_profile_incomplete` (409) and `company_profile_invalid` (400) | 14 working routes are only in the OpenAPI, not on the docs site. Validation errors are generic today (the contract makes them detailed). Until the contract deploys, sandbox matching is instant whatever the founder provided |
 
 ## Integrate in your own project
 
@@ -53,9 +53,9 @@ These steps assume a server you control: Node 18+ for the client, Node 22.18+ fo
    - Cache the token on your server until `refresh_after`. It lasts 15 minutes, and at most 8 can be live per founder.
    - Never send it to the browser. Your backend proxies the founder's reads.
 
-6. **Send the company profile** with `updateFounderDetails({ founder_id, company: {...} })`, or with `putFounderCompany` once that endpoint ships (see [Founder lifecycle](#founder-lifecycle)).
+6. **Send the company profile** with `replaceFounderCompany({ founder_id, company_name, industry, company_stage, city, country, ... })`. You can also send a `company` block on the first `createFounderToken`. Until the company routes deploy, use `updateFounderDetails({ founder_id, company: {...} })`; see [Founder lifecycle](#founder-lifecycle).
 
-7. **Check readiness** with `getFounderMatchingStatus({ founder_id })`, or `getMatchingStatus(token)`, until `state` is `ready`. Better: subscribe to the `matches.published` webhook.
+7. **Check readiness** with `getFounderRequirements({ founder_id })` until `ready` is true, then `getFounderMatchingStatus({ founder_id })` until `state` is `ready`. Better: subscribe to the `matches.published` webhook.
 
 8. **Use the features** with the founder token:
    - `listInvestors`, `getInvestor` and `investorFit`
@@ -94,7 +94,7 @@ Older names (`NARRO_PROGRAMS_KEY`, `NARRO_PROGRAMS_API_BASE`, `PORTAL_DATA`) are
 | Data | Synthetic founders, investors, matches and intros. Nobody is contacted | Real founders, investors and introductions |
 | Base URL and paths | Same | Same |
 | Founders you connect | Kept in the key's sandbox workspace and erased 7 days after the key's last call (`GET /sandbox/workspace`) | Added to your live roster with a Narro account |
-| Matching | Instant. `state: ready` straight away, even with no company data | queued → enriching → curating → ready. Can take hours (LinkedIn research about 2 h), and can wait for the founder to verify their email or opt in |
+| Matching | Instant once the company profile is complete. Without it, gated calls answer `409 company_profile_incomplete`, exactly like live (once the contract deploys; until then the sandbox reads ready regardless) | queued → enriching → curating → ready. Can take hours (LinkedIn research about 2 h), and can wait for the founder to verify their email or opt in |
 | Billing | Never billed | Needs a plan or funded balance, otherwise `402 plan_or_card_required` with `next_step`. Intros are billed |
 | Rate limits | No `RateLimit-*` headers on API calls, and the Hub treats the sandbox as unlimited (the docs still list fixed test limits). Per-route caps still apply | Your tier (`X-Narro-Tier`, `RateLimit-*` headers). See [Rate limits](#rate-limits) |
 | Errors | Mixed: some specific codes (`email_mismatch`, `founder_token_required`, `intro_duplicate_open`), validation errors generic | Generic by design. Only founder-actionable codes stay specific. The Hub's Founder access page has the real reason for founder-token refusals |
@@ -105,29 +105,71 @@ Older names (`NARRO_PROGRAMS_KEY`, `NARRO_PROGRAMS_API_BASE`, `PORTAL_DATA`) are
 ## Founder lifecycle
 
 ```
-1. connect           POST /founder-tokens            program_email + consent (or terms_evidence); optional profile and company
-                     -> founder_id, founder_state (new|known), missing_fields, dropped_fields
-2. company profile   PATCH /cohorts/current/founders/{founder_id}   { company: {...}, profile: {...} }   (deployed)
-                     PUT /founders/{id}/company                      (PENDING, 404 today)
-3. readiness         GET /cohorts/current/founders/{founder_id}/matching  (partner key)  or  GET /me/matches/status (founder token)
-                     GET /founders/{id}/requirements                 (PENDING, 404 today)
-4. features          investors, fit, research, matches, network, intros, questions: with the founder token
+1. connect           POST /founder-tokens   program_email + consent (or terms_evidence); optional profile and company
+                     -> founder_id, founder_state (new|known), missing_fields (intake policy),
+                        company_requirements { ready, missing, blocked, hint, href }
+2. company profile   PUT   /cohorts/current/founders/{founder_id}/company   replaceFounderCompany   (company_name required)
+                     PATCH /cohorts/current/founders/{founder_id}/company   updateFounderCompany    (any subset)
+                     PATCH /me/company                                       updateMyCompany         (founder token)
+                     fallback until deployed: PATCH /cohorts/current/founders/{founder_id} { company: {...} }
+3. readiness         GET /cohorts/current/founders/{founder_id}/requirements   per feature ready | degraded | blocked
+                     GET /me/requirements (founder token),  GET /cohorts/current/requirements (whole cohort)
+                     then GET /cohorts/current/founders/{founder_id}/matching until state = ready
+4. features          matches, investor and customer lists, fit, network, intros: with the founder token
 ```
 
-**What a founder or company must provide.** The public docs do not list which fields matching needs; this is the top finding in the report. From the API itself:
+The company-profile routes and codes are a **final contract that is not deployed yet**: they answer 404 today. `narro.ts` has a function for each one. The example app tries them first, says "not available yet" on a 404, and falls back to the deployed calls.
 
-- **Program email, plus consent or terms evidence.** Without these there is no founder token and nothing works. A missing consent answers a generic 403 in production.
-- **The intake fields your program's policy asks for.** Every mint lists them in `missing_fields`, for example `display_name, company_name, website, linkedin_url, stage, sector`. Fields the policy does not ask for come back in `dropped_fields` as `field:not_requested`.
-- **Company details** in `company`: `company_name`, `website`, `industry`, `company_stage`, `city`, `country`, `summary`, `problem_statement`, `solution`, `target_market`, `business_model`. They land on the founder's company record and listing. Values the founder or Narro already hold are never overwritten. The receipt lists the fields `held` until the founder's account exists.
-- **Live only:** the founder may have to verify their email, and opt in to public research. Matching status says which in `next_step.action` (`verify_email`, `founder_consent`, `add_profile`), `reason` and `enrichment.status`.
+### What a founder or company must provide
 
-Until `state` is `ready`, investor lists can be empty, and fit, network and intros have nothing to work on. The example app's **Onboarding** tab (`src/features/onboarding`) shows this flow:
+- **Before anything:** a program email, plus consent or terms evidence. Without them there is no founder token.
+- **For your own intake record:** the fields your program's intake policy asks for. They are listed in `missing_fields` on every mint. That policy never limits the company profile.
+- **For the features:** the company profile. A gated call made without a required field answers `409 company_profile_incomplete`.
+
+**Required** means the feature refuses with `409 company_profile_incomplete` until the field is there. **Recommended** means the feature works but answers `degraded`, and its answers improve with the field.
+
+The table is the contract on 2026-11-13. The requirements response is the source of truth: read `features[].required`, `missing` and `recommended` from it rather than hard-coding this list, as the example app does.
+
+| Feature | Gated calls | Required (blocks) | Recommended (degraded without) |
+| --- | --- | --- | --- |
+| Investor matching | `createMatches`, `listInvestorMatches`, `listInvestors`, `getInvestor` | `company_name`, `industry`, `company_stage` | `city`, `country`, `province`, `summary`, `website`, `target_market`, `raise_amount`, `sub_categories` |
+| Customer matching | `listCustomerTargets`, `listCustomers`, `getCustomer` | `company_name`, `industry`, `target_market` | `city`, `country`, `province`, `summary`, `business_model`, `website`, `sub_categories` |
+| Network | the seven `network*` questions | `company_name`, `industry`, `company_stage` | `city`, `country`, `province`, `summary`, `website` |
+| Investor fit | `investorFit` | `industry`, `company_stage` | `city`, `country`, `summary` |
+| Intros | `requestIntro` | `company_name` | `summary`, `website`, `industry`, `company_stage` |
+| Events | never refused | none | `city` |
+| Enrichment | never refused | none | `website` |
+
+`raise_amount` (an amount plus a currency) and `sub_categories` (finer than `industry`) are new recommended fields. Their exact shapes will be in the updated OpenAPI. Until then this guide sends neither, and its form does not ask for them.
+
+Option fields take the slug or the label, in any case:
+
+| Field | Values |
+| --- | --- |
+| `industry` | `technology`, `professional_services`, `healthcare`, `biotech_life_sciences`, `fintech`, `education`, `consumer`, `retail`, `manufacturing`, `industrial_logistics`, `energy`, `climate_sustainability`, `media`, `telecommunications`, `real_estate`, `construction`, `transportation_mobility`, `food_beverage`, `hospitality_travel`, `agriculture`, `government_public_sector`, `nonprofit_social_enterprise`, `legal_services`, `other` |
+| `company_stage` | `pre_seed`, `seed`, `series_a`, `series_b`, `growth`, `profitable`, `other` |
+| `legal_structure` | `corporation`, `llc`, `partnership`, `sole_proprietorship`, `non_profit`, `other` |
+| `company_size` | `0-2`, `0-5`, `2-5`, `2-10`, `11-25`, `26-50`, `51-100`, `101-250`, `250+` |
+
+Text fields are `company_name`, `city`, `province`, `country`, `summary`, `target_market`, `business_model`, `website`, `problem_statement`, `solution`, `competitive_advantages`, `dba` and `postal_code`.
+
+How writes behave:
+
+- **Nothing is overwritten that isn't yours.** Values the founder set in Narro, or that Narro holds from its own sources, come back in `kept` with the reason.
+- **Some values wait.** Values sent before the founder's Narro account exists come back in `held`, and land when it does.
+- **`company` is strict.** A bad value answers `400 company_profile_invalid` and writes nothing.
+- **The `profile` aliases are lenient.** Aliases such as `profile.company_name` and `location` are skipped when unusable.
+
+How gating behaves:
+
+- **Sandbox:** it blocks exactly like live. A founder made with an email only is refused on every gated feature, and `GET /me/matches/status` reads `next_step.action: add_profile`.
+- **Live:** match lists refuse only while the first page is empty, so earlier matches stay readable. Matching then still goes queued → enriching → curating → ready, and may wait for the founder to verify their email (`verify_email`) or opt in (`founder_consent`).
+
+The example app's **Onboarding** tab (`src/features/onboarding`) is this flow:
 
 - connect;
-- a company-profile form;
-- a readiness checklist built from `missing_fields` and the matching status.
-
-The two pending endpoints sit behind a clearly marked `PendingApi` in `server.ts`. When they 404, the screen says "not available yet" and falls back to the deployed calls.
+- a company form with option dropdowns and per-field errors;
+- a per-feature readiness table, with a derived checklist when the requirements route is not available yet.
 
 ## Errors: codes and hints
 
@@ -138,16 +180,16 @@ Every error is `application/problem+json`:
   "field": "origin", "detail": "...", "next_step": { "label": "...", "href": "/programs/keys" }, "request_id": "req_..." }
 ```
 
-`narro.ts` throws `NarroError` with `status`, `code`, `category`, `field`, `nextStep`, `fix` (the `next_step` label, or a per-status hint), `requestId` and `retryAfter`. It retries reads and idempotent writes on 5xx or network errors, and 429s whose `Retry-After` is 60 seconds or less. It never retries other 4xx.
+`narro.ts` throws `NarroError` with `status`, `code`, `category`, `field`, `nextStep`, `fix` (the hint, the `next_step` label, or a per-status hint), `requestId` and `retryAfter`. For the company codes it also carries `feature`, `missing`, `recommended`, `hint`, `fixCall` (`{ method, path, body_example }`), `docsUrl` and `errors` (`[{ code, field, problem, allowed }]`). It retries reads and idempotent writes on 5xx or network errors, and 429s whose `Retry-After` is 60 seconds or less. It never retries other 4xx.
 
 | Status | Category | Do |
 | --- | --- | --- |
-| 400 / 422 | `invalid_request` | Fix the body against the OpenAPI schema. In production there is usually no `field`. Unknown query params and body fields are refused |
+| 400 / 422 | `invalid_request` | Fix the body against the OpenAPI schema. Unknown query params and body fields are refused. `company_profile_invalid` lists every bad field in `errors[]`, with `allowed` for option fields, and writes nothing |
 | 401 | `unauthorized` | Wrong or expired key or founder token. Re-mint the founder token once |
 | 402 | `payment_required` | Live only. Follow `next_step` (`choose_plan`, `add_card`) |
 | 403 | `request_not_permitted` | Scope, IP or origin, key status, or a partner key on a founder route (`founder_token_required`), or `sandbox_only` |
 | 404 | `not_found` | Wrong id, or not yours. A plain `{"code":404,"message":...}` means the route does not exist (yet): treat it as "not available", see `notDeployed()` |
-| 409 | `conflict` | `intro_duplicate_open`, `version_conflict` (send the `version` you read as `If-Match`), `idempotency_conflict` |
+| 409 | `conflict` | `company_profile_incomplete`: the call needs company fields; send `missing` with the `fix` call (`PATCH …/company`), then retry. Also `intro_duplicate_open`, `version_conflict` (send the `version` you read as `If-Match`) and `idempotency_conflict` |
 | 429 | `rate_limited` | Wait `Retry-After`, then retry with the same `Idempotency-Key` |
 | 5xx | `server_error` / `service_unavailable` | Back off with jitter. Quote `request_id` to Narro |
 
@@ -157,7 +199,7 @@ Show the user `message` and `fix`, and log `request_id`. Codes that stay specifi
 - `action_confirmation_required`, `link_confirmation_required`, `signin_confirmation_required`
 - `refused_out_of_scope`
 
-`company_profile_incomplete` is expected to join them when the company-profile endpoint ships.
+`company_profile_incomplete` and `company_profile_invalid` also keep their code and guidance in production, once deployed.
 
 ## Webhooks
 
@@ -209,7 +251,12 @@ npm run check             # Node 22.18+
 2. cohort and roster
 3. founder tokens
 4. company profile
-5. matching status and a bare-founder readiness probe
+5. matching status, then a blocked-then-ready company flow:
+   - a founder with an email only gets 409 on matches and network;
+   - read the requirements;
+   - an invalid PUT gets 400;
+   - PUT and PATCH the company;
+   - the requirements read ready and matches work
 6. directories and investor research
 7. matches
 8. network

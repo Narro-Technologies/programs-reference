@@ -12,7 +12,8 @@ Audit of 2026-11-13, run as an outside developer would: only the public docs (th
 
 - All **81 operations** in the OpenAPI were called (111 calls including error-quality probes). In the final run nothing failed. On the first pass, 8 calls failed because the request did not match the schema. The API gave no hint about what was wrong with any of them (see 3 below).
 - `POST /sandbox:reset` is deliberately not run, because it resets the sandbox for everyone sharing the key. Run it with `CHECK_RESET=1`.
-- The two announced endpoints, `PUT /founders/{id}/company` and `GET /founders/{id}/requirements`, answer **404**. They are not deployed and not in the OpenAPI.
+- The tables below are from the 2026-11-13 run, before the company-profile contract was final. That run probed the guessed paths `PUT /founders/{id}/company` and `GET /founders/{id}/requirements` (both 404).
+- The final contract is not deployed yet. The harness now covers it with a blocked-then-ready flow (area `readiness`); see "Company-profile contract" below. That flow has not been run against production.
 - Live was compared using read-only GETs only: `/ping`, `/cohorts/current`, `/modules`, `/intros`, `/billing/intro-charges`, `/webhooks`, `/cohorts/current/usage`, `/partner/keys/{key_ref}/status` and `/sandbox/workspace`. No live writes were made.
 
 ## Top issues, ranked
@@ -22,11 +23,13 @@ Audit of 2026-11-13, run as an outside developer would: only the public docs (th
 - **What an outsider sees:** a founder created with only an email and consent (no profile, no company) immediately gets `GET /me/matches/status` → `state: ready`, `next_step: read_matches`, `enrichment: done`. They also get 6 investors, and `GET /me/investors/{ref}/fit` → `High`, score 93, no concerns. The only hint is `missing_fields` on `POST /founder-tokens` (`display_name, company_name, website, linkedin_url, stage, sector`). Matching says ready even though all of those are missing.
 - **What the docs say:** nothing on any docs page about which founder or company fields matching, fit, network or intros need. `MatchingStatus` is described only in the OpenAPI. Its `next_step.action` values `add_profile`, `verify_email` and `founder_consent`, and its `reason` codes, hint at the live gates but do not say which fields.
 - **Live difference:** live matching goes queued → enriching → curating → ready. LinkedIn research can take about 2 hours, and it can stop at `waiting_for_founder_consent` or `waiting_for_founder_verification`. None of that can be rehearsed in the sandbox.
-- **Change:**
-  - Ship `GET /founders/{id}/requirements` and document it. It should return a list of `{ id, satisfied, needed_for: [matches, fit, network, intros], fix }`.
-  - Make the sandbox honour it: a bare founder should read `add_profile` until the company is sent.
-  - Add a "Founder readiness" page to the docs.
-  - Keep `company_profile_incomplete` specific in production. It is founder-actionable, like `intro_duplicate_open`.
+- **Addressed by the company-profile contract (final, not deployed):**
+  - per-feature requirements routes;
+  - `409 company_profile_incomplete` with `missing`, `hint`, `fix` and `docs_url`, kept in production;
+  - `400 company_profile_invalid` with allowed values;
+  - `company_requirements` on founder tokens;
+  - a sandbox that blocks like live.
+- **Still to do:** publish it on the docs site, with the field table, at deploy.
 
 ### 2. 14 operations exist only in the OpenAPI, not on the docs site
 
@@ -104,13 +107,34 @@ The Errors page says production is generic "including requests made with a test 
 - **Error detail:** production errors are generic by design. The Hub's Founder access page holds the real reason for founder-token refusals.
 - **Ids:** sandbox ids (founders, intros, modules, webhooks) do not carry over to live.
 
-## Pending endpoints (not deployed)
+## Company-profile contract (final, not deployed)
 
-| Endpoint | Today | The example app |
+| Call | `narro.ts` | Today |
 | --- | --- | --- |
-| `PUT /founders/{id}/company` | 404, not in the OpenAPI | Tries it first. On 404 it says "not available yet" and saves through `PATCH /cohorts/current/founders/{founder_id}` |
-| `GET /founders/{id}/requirements` | 404, not in the OpenAPI | Shows "Requirements endpoint: not available yet" and a checklist derived from `missing_fields` and the matching status |
-| `company_profile_incomplete` (refusal code) | Not in the `Problem.code` enum | Shown verbatim with its `next_step` when it appears |
+| `GET /cohorts/{id}/founders/{founder_id}/company` | `getFounderCompany` | 404 |
+| `PUT /cohorts/{id}/founders/{founder_id}/company` | `replaceFounderCompany` | 404 |
+| `PATCH /cohorts/{id}/founders/{founder_id}/company` | `updateFounderCompany` | 404 |
+| `GET /cohorts/{id}/founders/{founder_id}/requirements` | `getFounderRequirements` | 404 |
+| `GET /cohorts/{id}/requirements` | `getCohortRequirements` | 404 |
+| `GET /me/company`, `PATCH /me/company`, `GET /me/requirements` | `getMyCompany`, `updateMyCompany`, `getMyRequirements` | 404 |
+
+Owner decisions (2026-11-13):
+
+- Only `company_name`, `industry` and `company_stage` block investor matching and network. Customer matching also needs `target_market`.
+- `city` and `country` are recommended: without them a feature answers `degraded`, not `blocked`.
+- `raise_amount` and `sub_categories` are new recommended fields. Their shapes are not in the OpenAPI yet.
+
+The codes:
+
+- **`409 company_profile_incomplete`** carries `feature`, `missing`, `recommended`, `hint`, `fix` and `docs_url`.
+- **`400 company_profile_invalid`** carries `errors[]` with `allowed`.
+
+How the example app handles a 404:
+
+- The company step falls back to `PATCH /cohorts/current/founders/{founder_id}` and says "not available yet".
+- The readiness step shows a checklist derived from `missing_fields` and the matching status.
+
+How the harness handles it: the `readiness` area marks the company routes PENDING while they 404, and marks a gated call PENDING while it still answers 200 without a profile.
 
 ## Bugs fixed in this guide's client (`narro.ts`)
 
