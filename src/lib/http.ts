@@ -5,7 +5,10 @@ import type { Founder } from "./types";
 
 export function jsonError(error: unknown): NextResponse {
   if (error instanceof NarroError) {
-    return NextResponse.json({ ok: false, code: error.code, message: error.message }, { status: error.status });
+    return NextResponse.json(
+      { ok: false, code: error.code, category: error.category, message: error.message, hint: error.hint, request_id: error.requestId },
+      { status: error.status },
+    );
   }
   const message = error instanceof Error ? error.message : "Something went wrong.";
   return NextResponse.json({ ok: false, code: "internal_error", message }, { status: 500 });

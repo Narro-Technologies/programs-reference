@@ -1,10 +1,13 @@
 {
   "name": "programs-reference",
   "private": true,
+  "type": "module",
   "scripts": {
     "dev": "next dev -p 3040",
     "build": "next build",
-    "start": "next start -p 3040"
+    "start": "next start -p 3040",
+    "check": "node --env-file-if-exists=.env scripts/check-endpoints.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p scripts"
   },
   "dependencies": {
     "next": "^15.5.6",

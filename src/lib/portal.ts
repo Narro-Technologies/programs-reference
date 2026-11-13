@@ -107,7 +107,9 @@ export function filterInvestors(rows: InvestorSummary[], filters: InvestorFilter
 function asLocal(error: unknown): Error {
   if (error instanceof ApiError) {
     const wait = error.retryAfter && error.retryAfter > 0 ? ` Try again in ${Math.ceil(error.retryAfter / 60)} minutes.` : "";
-    return new NarroError(error.status || 502, error.code, `${error.message}${wait}`);
+    const local = new NarroError(error.status || 502, error.code, `${error.message}${wait}`);
+    local.hint = error.fix; local.requestId = error.requestId; local.category = error.category;
+    return local;
   }
   if (error instanceof Error) return error;
   return new NarroError(500, "internal_error", "The programs API call failed.");
@@ -169,6 +171,27 @@ export async function liveToken(founder: Founder): Promise<string> {
   });
 }
 
+export type MintInfo = { founder_id: string; founder_state: string; missing_fields: string[]; dropped_fields: string[]; account_state: string; minted_at: string };
+const mintInfos = globalThis as unknown as { __founderMintInfo?: Map<string, MintInfo> };
+
+/** What the last POST /founder-tokens said about this founder: state, and the intake fields Narro still lacks. Never the token. */
+function noteMint(email: string, minted: Record<string, unknown>): void {
+  if (!mintInfos.__founderMintInfo) mintInfos.__founderMintInfo = new Map();
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+  mintInfos.__founderMintInfo.set(email, {
+    founder_id: String(minted.founder_id ?? ""),
+    founder_state: String(minted.founder_state ?? ""),
+    missing_fields: list(minted.missing_fields),
+    dropped_fields: list(minted.dropped_fields),
+    account_state: String(asRecord(minted.account).state ?? ""),
+    minted_at: new Date().toISOString(),
+  });
+}
+
+export function mintInfo(email: string): MintInfo | null {
+  return mintInfos.__founderMintInfo?.get(email) ?? null;
+}
+
 async function mintFounderToken(founder: Founder): Promise<string> {
   const cached = cachedToken(founder.email);
   if (cached) return cached;
@@ -189,6 +212,7 @@ async function mintFounderToken(founder: Founder): Promise<string> {
     try {
       const minted = (await createFounderToken(body)) as { token?: string; refresh_after?: string; expires_at?: string };
       const token = minted.token || "";
+      noteMint(founder.email, minted as Record<string, unknown>);
       if (!token) throw new NarroError(502, "empty_token", "Narro minted a founder token response without a token.");
       rememberToken(founder.email, token, minted.refresh_after || "", minted.expires_at || "", typeof (minted as { founder_id?: string }).founder_id === "string" ? (minted as { founder_id: string }).founder_id : undefined);
       return token;
@@ -372,7 +396,7 @@ export async function listInvestors(founder: Founder, filters: InvestorFilters):
       if (filters[key]) query[key] = filters[key];
     }
     if (filters.warm_intro === "true") query.warm_intro = "true";
-    if (filters.topic) query.topic = filters.topic;
+    if (filters.topic) query.topics = filters.topic; // the API filter is topics (plural)
     const body = await withFounderToken(founder, (token) => apiListInvestors(token, query));
     const data = (Array.isArray(body?.data) ? body.data : []).map(toInvestor).filter((row: InvestorSummary | null): row is InvestorSummary => Boolean(row));
     return { data: filterInvestors(data, { q: filters.q }), source: "live" };

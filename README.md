@@ -1,39 +1,264 @@
 # Programs reference
 
-A Next.js example of a program client for the [Narro Programs API](https://thenarro.com/docs/api/programs/endpoints). Base URL: `https://api.thenarro.com/programs/v1`. Contract: `standard.v1`.
+Everything you need to integrate the [Narro Programs API](https://thenarro.com/docs/api/programs) into your own product:
 
-It is a reference, not a production app. Sign in as a demo seat, walk every screen, and copy the files for the feature you want. The partner key and founder tokens stay on the server.
+- **`narro.ts`**: one standalone client file, with one function per endpoint.
+- **`scripts/check-endpoints.ts`**: a harness that walks every endpoint with your sandbox key.
+- **`docs/endpoint-report.md`**: what works, what does not, and what changes in live.
+- **A Next.js example app** that uses all of it, including a founder onboarding flow.
 
-## Run
+| | |
+| --- | --- |
+| Base URL | `https://api.thenarro.com/programs/v1` (same for sandbox and live) |
+| Contract | `standard.v1`. Every body carries `"schema_version": "standard.v1"` |
+| OpenAPI | `https://api.thenarro.com/public/standard/v1/openapi.json` (no credential), or `/programs/v1/openapi.json` with your key |
+| Docs | [Getting started](https://thenarro.com/docs/api/programs/quickstart), [Endpoints](https://thenarro.com/docs/api/programs/endpoints), [Errors](https://thenarro.com/docs/api/programs/errors), [Webhooks](https://thenarro.com/docs/api/programs/webhooks), [Rate limits](https://thenarro.com/docs/api/programs/rate-limits), [Go live](https://thenarro.com/docs/api/programs/go-live) |
 
-```bash
-npm install
-cp .env.example .env
-npm run dev
-```
+## Status at a glance (sandbox, 2026-11-13)
 
-Open http://localhost:3040. The dev server is port **3040**.
+`npm run check` called all 81 operations in the OpenAPI against production with a sandbox key. Every one answered as documented. The full table, and every gap we found, is in [`docs/endpoint-report.md`](docs/endpoint-report.md).
 
-Sign in as the operator `operator@example.test`, then use **View as** to switch seats. Or sign in directly as a seat. Seats are `EX-01` through `EX-10`, `alex.rivera@example.test` through `drew.alvarez@example.test`. Names and companies are fictional. They live in `src/lib/founders.ts`.
+| Works today | Not deployed yet | Watch out |
+| --- | --- | --- |
+| Founder tokens, matching status, investor and customer directories, all 7 investor research reads, matches, network (7 questions), intros, pipeline, questions, rounds, events, records, modules, deliverables, intake, roster, codes, webhooks and sandbox controls | `PUT /founders/{id}/company` and `GET /founders/{id}/requirements` (404). The refusal code `company_profile_incomplete` | 14 working routes are only in the OpenAPI, not on the docs site. Validation errors are generic (no `field`). In the sandbox, matching is instant whatever the founder provided |
 
-A signed-in seat is sent to `/investors`. The operator with no seat selected stays on the sign-in page.
+## Integrate in your own project
+
+These steps assume a server you control: Node 18+ for the client, Node 22.18+ for the harness. Nothing here runs in a browser.
+
+1. **Get a sandbox key.** Sign up as a Partner at thenarro.com/signup. In the Partner Hub, open Programs setup, create a cohort and press **Create sandbox key**. The key starts with `narro_pk_test_` and is free.
+
+2. **Add two env vars** to your server (see [Environment](#environment)):
+
+   ```
+   NARRO_PROGRAMS_API_KEY=narro_pk_test_...
+   NARRO_PROGRAMS_API_BASE_URL=https://api.thenarro.com/programs/v1
+   ```
+
+3. **Copy `narro.ts`** into your server code. It has no dependencies and reads only those two variables. Each endpoint is one exported function, named after the OpenAPI `operationId`:
+   - Partner-key calls take `(args, opts)`.
+   - Founder calls take `(founderToken, args, opts)`.
+   - Path params come from `args` by name.
+   - `current` is filled in for the cohort.
+   - Writes get an `Idempotency-Key`.
+
+4. **Check the connection** once:
+
+   ```ts
+   import { narroPing } from "./narro";
+   await narroPing(); // { ok: true, environment: "test", cohort_id: "coh_..." }
+   ```
+
+5. **Connect a founder** when they sign in on your platform: `createFounderToken({ program_email, consent | terms_evidence, profile?, company? })`.
+   - Cache the token on your server until `refresh_after`. It lasts 15 minutes, and at most 8 can be live per founder.
+   - Never send it to the browser. Your backend proxies the founder's reads.
+
+6. **Send the company profile** with `updateFounderDetails({ founder_id, company: {...} })`, or with `putFounderCompany` once that endpoint ships (see [Founder lifecycle](#founder-lifecycle)).
+
+7. **Check readiness** with `getFounderMatchingStatus({ founder_id })`, or `getMatchingStatus(token)`, until `state` is `ready`. Better: subscribe to the `matches.published` webhook.
+
+8. **Use the features** with the founder token:
+   - `listInvestors`, `getInvestor` and `investorFit`
+   - `createMatches`
+   - the `network*` questions
+   - `requestIntro`
+   - `queryFounder`
+
+9. **Handle errors** by `status` and `category`, then `code` (see [Errors](#errors-codes-and-hints)).
+
+10. **Optional: register a webhook.** Your endpoint must echo the verification challenge (see [Webhooks](#webhooks)).
+
+11. **Run `npm run check`** with your sandbox key. It walks every endpoint in integration order and tells you what your key can and cannot do.
+
+12. **Go live** by swapping `NARRO_PROGRAMS_API_KEY` for the live key. An Owner or Admin creates it in the Hub after Validate setup passes. Nothing else changes; read [Sandbox vs live](#sandbox-vs-live) first.
 
 ## Environment
 
-`narro.ts` reads only these two variables:
+| Variable | Read by | Value |
+| --- | --- | --- |
+| `NARRO_PROGRAMS_API_KEY` | `narro.ts` (and the example app) | Your partner key. Use a `narro_pk_test_` key while you build, and the live key in production |
+| `NARRO_PROGRAMS_API_BASE_URL` | `narro.ts` | `https://api.thenarro.com/programs/v1` for both |
+| `NARRO_PROGRAMS_API_TEST_KEY` | `npm run check` only | A sandbox key. The harness refuses to run with anything else. Optional if `NARRO_PROGRAMS_API_KEY` is already a test key |
+| `PORTAL_SESSION_SECRET` | example app only | Signs the local session cookie |
+
+`.env` is gitignored. Never print a key, commit it, log it or send it to a browser.
+
+Older names (`NARRO_PROGRAMS_KEY`, `NARRO_PROGRAMS_API_BASE`, `PORTAL_DATA`) are no longer read. Restart the dev server after changing `.env`.
+
+> If the `.env` you run the example app with holds a **live** key, the app talks to live: signing in as a demo seat would enroll that email as a real founder. Use a test key in development.
+
+## Sandbox vs live
+
+| | Sandbox (`narro_pk_test_`) | Live (`narro_pk_live_`) |
+| --- | --- | --- |
+| Data | Synthetic founders, investors, matches and intros. Nobody is contacted | Real founders, investors and introductions |
+| Base URL and paths | Same | Same |
+| Founders you connect | Kept in the key's sandbox workspace and erased 7 days after the key's last call (`GET /sandbox/workspace`) | Added to your live roster with a Narro account |
+| Matching | Instant. `state: ready` straight away, even with no company data | queued → enriching → curating → ready. Can take hours (LinkedIn research about 2 h), and can wait for the founder to verify their email or opt in |
+| Billing | Never billed | Needs a plan or funded balance, otherwise `402 plan_or_card_required` with `next_step`. Intros are billed |
+| Rate limits | No `RateLimit-*` headers on API calls, and the Hub treats the sandbox as unlimited (the docs still list fixed test limits). Per-route caps still apply | Your tier (`X-Narro-Tier`, `RateLimit-*` headers). See [Rate limits](#rate-limits) |
+| Errors | Mixed: some specific codes (`email_mismatch`, `founder_token_required`, `intro_duplicate_open`), validation errors generic | Generic by design. Only founder-actionable codes stay specific. The Hub's Founder access page has the real reason for founder-token refusals |
+| Sandbox controls | `/sandbox:reset`, `/sandbox/workspace`, `/sandbox/events:trigger`, `/sandbox/intros/{id}:advance` | `403 sandbox_only` |
+| Key status | `active_test` | Must be `active`. Any other status answers a generic `403 request_not_permitted`. Check `GET /partner/keys/{key_ref}/status` |
+| Ids | Sandbox ids do not carry over to live | Fresh ids |
+
+## Founder lifecycle
 
 ```
-NARRO_PROGRAMS_API_KEY=
-NARRO_PROGRAMS_API_BASE_URL=https://api.thenarro.com/programs/v1
+1. connect           POST /founder-tokens            program_email + consent (or terms_evidence); optional profile and company
+                     -> founder_id, founder_state (new|known), missing_fields, dropped_fields
+2. company profile   PATCH /cohorts/current/founders/{founder_id}   { company: {...}, profile: {...} }   (deployed)
+                     PUT /founders/{id}/company                      (PENDING, 404 today)
+3. readiness         GET /cohorts/current/founders/{founder_id}/matching  (partner key)  or  GET /me/matches/status (founder token)
+                     GET /founders/{id}/requirements                 (PENDING, 404 today)
+4. features          investors, fit, research, matches, network, intros, questions: with the founder token
 ```
 
-`.env` is gitignored. Never print the key, commit it, or send it to the browser.
+**What a founder or company must provide.** The public docs do not list which fields matching needs; this is the top finding in the report. From the API itself:
 
-If `NARRO_PROGRAMS_API_KEY` is set, the app is in **live** mode: lists come from Narro and sample rows are not used. If it is unset, investor and customer lists use the local sample in `src/lib/sample.ts`. Restart the dev server after changing `.env`.
+- **Program email, plus consent or terms evidence.** Without these there is no founder token and nothing works. A missing consent answers a generic 403 in production.
+- **The intake fields your program's policy asks for.** Every mint lists them in `missing_fields`, for example `display_name, company_name, website, linkedin_url, stage, sector`. Fields the policy does not ask for come back in `dropped_fields` as `field:not_requested`.
+- **Company details** in `company`: `company_name`, `website`, `industry`, `company_stage`, `city`, `country`, `summary`, `problem_statement`, `solution`, `target_market`, `business_model`. They land on the founder's company record and listing. Values the founder or Narro already hold are never overwritten. The receipt lists the fields `held` until the founder's account exists.
+- **Live only:** the founder may have to verify their email, and opt in to public research. Matching status says which in `next_step.action` (`verify_email`, `founder_consent`, `add_profile`), `reason` and `enrichment.status`.
 
-`PORTAL_SESSION_SECRET` signs the `portal_session` cookie. `.env.example` also lists older names (`NARRO_PROGRAMS_KEY`, `NARRO_PROGRAMS_API_BASE`, `PORTAL_DATA`). The client does not read those.
+Until `state` is `ready`, investor lists can be empty, and fit, network and intros have nothing to work on. The example app's **Onboarding** tab (`src/features/onboarding`) shows this flow:
 
-## How a call moves
+- connect;
+- a company-profile form;
+- a readiness checklist built from `missing_fields` and the matching status.
+
+The two pending endpoints sit behind a clearly marked `PendingApi` in `server.ts`. When they 404, the screen says "not available yet" and falls back to the deployed calls.
+
+## Errors: codes and hints
+
+Every error is `application/problem+json`:
+
+```json
+{ "type": "...#missing_field", "title": "...", "status": 400, "category": "invalid_request", "code": "missing_field",
+  "field": "origin", "detail": "...", "next_step": { "label": "...", "href": "/programs/keys" }, "request_id": "req_..." }
+```
+
+`narro.ts` throws `NarroError` with `status`, `code`, `category`, `field`, `nextStep`, `fix` (the `next_step` label, or a per-status hint), `requestId` and `retryAfter`. It retries reads and idempotent writes on 5xx or network errors, and 429s whose `Retry-After` is 60 seconds or less. It never retries other 4xx.
+
+| Status | Category | Do |
+| --- | --- | --- |
+| 400 / 422 | `invalid_request` | Fix the body against the OpenAPI schema. In production there is usually no `field`. Unknown query params and body fields are refused |
+| 401 | `unauthorized` | Wrong or expired key or founder token. Re-mint the founder token once |
+| 402 | `payment_required` | Live only. Follow `next_step` (`choose_plan`, `add_card`) |
+| 403 | `request_not_permitted` | Scope, IP or origin, key status, or a partner key on a founder route (`founder_token_required`), or `sandbox_only` |
+| 404 | `not_found` | Wrong id, or not yours. A plain `{"code":404,"message":...}` means the route does not exist (yet): treat it as "not available", see `notDeployed()` |
+| 409 | `conflict` | `intro_duplicate_open`, `version_conflict` (send the `version` you read as `If-Match`), `idempotency_conflict` |
+| 429 | `rate_limited` | Wait `Retry-After`, then retry with the same `Idempotency-Key` |
+| 5xx | `server_error` / `service_unavailable` | Back off with jitter. Quote `request_id` to Narro |
+
+Show the user `message` and `fix`, and log `request_id`. Codes that stay specific in production are the founder-actionable ones:
+
+- `intro_duplicate_open`, `intro_not_withdrawable`, `intro_invalid_transition`
+- `action_confirmation_required`, `link_confirmation_required`, `signin_confirmation_required`
+- `refused_out_of_scope`
+
+`company_profile_incomplete` is expected to join them when the company-profile endpoint ships.
+
+## Webhooks
+
+`createWebhook({ url, events })` takes an https URL on a public host (port 443 or 8443) and 1–20 event types, with up to 10 endpoints per partner.
+
+- The response carries the endpoint's signing secret (`whsec_…`) once. Store it.
+- Narro first posts `endpoint.verification`. Answer 2xx within 10 s and echo `{ "challenge": "..." }`. Until then the endpoint stays `pending_verification`.
+- Verify `Narro-Signature: t=…,v1=<hex>` over the raw body, and deduplicate on `Narro-Event-Id`. Delivery is at least once and unordered.
+- Useful events:
+  - `matches.published` and `matches.updated` (readiness)
+  - `intro.status_changed`
+  - `deliverable.status_changed`
+  - `key.status_changed`
+  - `founder.email` (if you send founder emails yourself)
+- **Sandbox:**
+  - `triggerSandboxEvent({ type: "intro.status_changed" })` sends a synthetic event to your sandbox endpoints.
+  - `listWebhookEvents` and `replayWebhookEvent({ id })` let you inspect and resend events.
+  - `advanceSandboxIntro({ id, to })` moves an intro so you get a real status-change event.
+- There is no delete for endpoints in the API. Remove them in the Hub.
+
+## Rate limits
+
+- **Sandbox:** no gateway rate-limit headers on API calls, and the Hub treats test keys as unlimited. The Rate limits docs page still lists fixed test-key limits (600/min per key, 60/min per founder), so handle a 429 anyway.
+- **Live:** limits follow your tier. Every live response names it in `X-Narro-Tier` and carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. Tier 1 is 60/min per key and 20/min per founder. Tiers move up automatically with healthy usage. Read the headers; do not hard-code numbers.
+- **Per-route caps (both modes):**
+
+  | Route | Cap |
+  | --- | --- |
+  | `POST /matches` | 12 a call, 20 calls a day per founder |
+  | Intros | 5 open and 10 per 30 days per founder |
+  | Founder questions | 10/min, 200/day, 500 chars |
+  | Investor and customer lists | 25 per page, 100 detail views a day per founder |
+  | Founder tokens | 8 live per founder |
+  | Network | Daily cap per cohort in live |
+
+- Reuse one founder token per founder, use webhooks instead of polling, and do not prefetch research for every list row.
+
+## Check every endpoint: `npm run check`
+
+```bash
+npm install
+cp .env.example .env      # put your narro_pk_test_ key in NARRO_PROGRAMS_API_TEST_KEY (or NARRO_PROGRAMS_API_KEY)
+npm run check             # Node 22.18+
+```
+
+`scripts/check-endpoints.ts` loads the published OpenAPI and walks every operation in integration order:
+
+1. auth
+2. cohort and roster
+3. founder tokens
+4. company profile
+5. matching status and a bare-founder readiness probe
+6. directories and investor research
+7. matches
+8. network
+9. intros
+10. pipeline
+11. questions
+12. rounds, events and records
+13. modules and deliverables
+14. intake
+15. codes
+16. billing
+17. widgets
+18. webhooks and test events
+19. public routes
+20. workspace
+
+For every call it records the status, the code and message, whether the body matches the OpenAPI schema, whether the error tells you what to do, and what the docs say changes in live. It prints a PASS / FAIL / EXPECTED / BLOCKED / PENDING table and rewrites the tables in `docs/endpoint-report.md`, keeping the hand-written findings.
+
+It is safe for anyone to run with their own test key:
+
+- It exits unless the key starts with `narro_pk_test_`.
+- It never prints a key or token.
+- Founders it creates use `@sandbox.invalid` emails and are erased with the workspace.
+- It reuses its webhook endpoint and module rather than piling them up, because the API has no delete for either.
+- It does not run `POST /sandbox:reset` unless you set `CHECK_RESET=1`.
+
+Options:
+
+- `CHECK_ONLY=<area>` runs one area.
+- `CHECK_VERBOSE=1` prints failing bodies (redacted).
+- `CHECK_WEBHOOK_URL=` points the webhook step at a receiver you own.
+
+## Run the example app
+
+```bash
+npm install
+cp .env.example .env      # a narro_pk_test_ key in NARRO_PROGRAMS_API_KEY, or leave it empty for the local sample
+npm run dev               # http://localhost:3040
+```
+
+- **Signing in:** sign in as the operator `operator@example.test`, then use **View as** to switch seats, or sign in directly as a seat. Seats are `EX-01` to `EX-10` (`alex.rivera@example.test` to `drew.alvarez@example.test`, fictional, in `src/lib/founders.ts`).
+- **Live or sample:** with `NARRO_PROGRAMS_API_KEY` set the app calls Narro. Without it, investor and customer lists come from `src/lib/sample.ts`.
+
+Other scripts:
+
+- `npm run typecheck` checks the app and the harness.
+- `npm run build` builds the app.
+
+### How a call moves
 
 ```
 screen (client component)
@@ -44,13 +269,9 @@ screen (client component)
           -> Programs API
 ```
 
-The browser never sees the partner key or a founder token. `src/lib/portal.ts` mints a founder token with `createFounderToken({ program_email })` and caches it in memory until `refresh_after`. Concurrent mints for the same email share one in-flight request.
-
-JSON calls use Node `http`/`https`, not the patched `fetch` inside Next.js. Multipart uploads (intake documents, deliverable files) use `fetch`.
-
-Errors are `NarroError` with `status`, `code`, and `message`. A 429 waits only when `Retry-After` is 240 seconds or less. A longer wait is shown as “try again in N minutes.” Reloading does not shorten it.
-
-`/catalog` redirects to `/matches`. Do not add a catalog page back. Every feature is a tab.
+- **Founder tokens:** the browser never sees the partner key or a founder token. `src/lib/portal.ts` mints a founder token with `createFounderToken` and caches it until `refresh_after`. Concurrent mints for the same founder share one request. It also keeps what the mint said (`founder_state`, `missing_fields`) for the onboarding checklist.
+- **Errors:** API errors reach the screen as the message plus `(code)`, `Next: <hint>` and the request id.
+- **Feature catalogue:** `/catalog` redirects to `/matches`. Every feature is a tab.
 
 ## Navigation
 
@@ -72,6 +293,7 @@ Errors are `NarroError` with `status`, `code`, and `message`. A 429 waits only w
 
 | Tab | Route | What it is |
 | --- | --- | --- |
+| Onboarding | `/onboarding` | Connect a founder, send the company profile, then the readiness checklist |
 | Matches | `/matches` | Shorter masked lists, a new match run, and the status catalog |
 | Network | `/network` | One graph of routes, rooms, gaps, and a path to a person |
 | Events | `/events` | List, create, rename, register, cancel |
@@ -91,7 +313,7 @@ Counts on Investors, Customers, and Pipeline come from `GET /api/bootstrap`, whi
 
 List: `src/components/investors-board.tsx`, `src/app/api/investors/route.ts`, `listInvestors` in `src/lib/portal.ts`.
 
-Filters for type, tier, cheque, sector, geography, and status run in the browser on the page that was loaded. **Topic** is sent to `GET /me/investors?topic=` when you leave the field or press Enter. Do not send it on every keystroke. The deployed API does not accept `topic` yet; a value there can fail the list until that query exists.
+Filters for type, tier, cheque, sector, geography, and status run in the browser on the page that was loaded. **Topic** is sent to `GET /me/investors?topics=` when you leave the field or press Enter. Do not send it on every keystroke. The filter is `topics` (plural): an unknown query parameter such as `topic` is refused with a 400.
 
 Record: `src/app/(portal)/investors/[id]/page.tsx` and `src/components/investor-record.tsx`.
 
@@ -115,7 +337,7 @@ Client functions are in `narro.ts`. The route that fans out the reads is `src/ap
 
 The page does not invent a fit score, a post, or a topic. A missing route is shown as “not on the API yet.” An empty list is “nothing collected yet.”
 
-**What the deployed profile actually returns today:** name, role, firm, type, tier, cheque min/max/range, stages, sectors, region and country, why matched, status, warm intro, `recent_deals`, `location` (including city), and `last_verified`. It does **not** return bio, thesis, headline, website, fund size, founding year, investment count, portfolio, news, hosted events, interests, or last post. The seven research routes return **404**. Topics and posts also stay empty on live investors until `research.dossier` is switched on in production. Test keys are meant to return made-up rows once those routes exist.
+**What the research routes return:** all seven (interests, topics, activity, similar, fit, posts, content) answer 200 in the sandbox with synthetic rows (checked by `npm run check`). In live they depend on Narro's research for that investor and can be empty. They are in the OpenAPI but not yet on the docs site.
 
 Do not render email, phone, street, postal code, map pin, Twitter or other handles, notes, interaction history, or internal scores. `investor-research.ts` strips those keys if a payload includes them. Website links that are booking, messaging, social, or link shorteners are dropped.
 
@@ -143,7 +365,7 @@ Pipeline moves are `PATCH /me/pipeline`. Investor cards (`mtc_…`) use `not_con
 
 `src/features/network/canvas.tsx` is the SVG. Drag a person to move them. Drag the background to pan. Scroll to zoom.
 
-If one question is rate-limited, compose stops and does not fire the rest. Sandbox network queries have a daily cap. Do not reload this page in a loop.
+If one question is rate-limited, compose stops and does not fire the rest. Live network queries have a daily cap per cohort (`network_limit_reached`). Do not reload this page in a loop.
 
 ## Other screens
 
@@ -163,23 +385,17 @@ Each program tab is `src/features/<name>/server.ts` plus `view.tsx`, and `src/ap
 
 Ask (`src/components/ask-board.tsx`, `src/app/api/ask/route.ts`) posts the question to `POST /founders/{ref}/query` and feedback to `POST /founders/{ref}/query/{id}/feedback`. Feedback stays disabled until the answer has an id.
 
-A screen that says the key lacks a scope is working. Show that error. Do not hide the button. Scopes this sandbox key has been seen to refuse: events read/full, meetings, records, rounds, all `network.*`, and `request_not_permitted` on intake, roster load, codes, and widget tokens. The set can change. Trust the response.
+A screen that says the key lacks a scope is working. Show that error. Do not hide the button. On 2026-11-13 a sandbox key was allowed every route (see `docs/endpoint-report.md`); a live key carries the scopes Narro set for your program. Trust the response.
 
 ## Copying one feature
 
-1. Copy `narro.ts` to the server of your app. Do not import it from a client component.
-2. Copy `src/features/<feature>/server.ts`, `view.tsx`, and `src/app/api/<feature>/route.ts`.
-3. Keep `src/features/bind-route.ts`, `feature-frame.tsx`, and `record-list.tsx` if the screen uses them.
-4. For investors, introductions, and pipeline, start from `src/lib/portal.ts`, `src/lib/engagement.ts`, `src/lib/investor-research.ts`, and the components named above. Those are not inside `src/features`.
-5. Mint the founder token on your server. Pass `founderToken` into the `narro.ts` function. Partner-key calls omit it.
+1. Copy `narro.ts` to your server. Do not import it from a client component.
+2. Copy `src/features/<feature>/server.ts`, `view.tsx` and `src/app/api/<feature>/route.ts`.
+3. Keep `src/features/bind-route.ts`, `feature-frame.tsx` and `record-list.tsx` if the screen uses them.
+4. For investors, introductions and pipeline, start from `src/lib/portal.ts`, `src/lib/engagement.ts`, `src/lib/investor-research.ts` and the components named above. Those are not inside `src/features`.
+5. Mint the founder token on your server and pass it into the founder functions. Partner-key calls omit it.
 
-`narro.ts` is one function per endpoint. Path params come from the argument object by name. Query names are declared on the function. Writes send `Idempotency-Key`. Public routes (magic link, redeem, connector and investor intro replies) set `anon` and `pub` and use `https://api.thenarro.com/public/standard/v1` with no credential. Do not call accept or decline from this server. Those links are for the person Narro emailed.
-
-## Limits
-
-Sandbox and live share the same limit behavior. A test key is synthetic and free. It is not unlimited, except where Narro’s own docs say a new read is unlimited on test keys.
-
-Do not run the full endpoint list, reload every page at once, or mint a founder token per request. Normal use reuses one cached token per seat. Network questions stop on the first rate limit. Opening an investor record calls the profile, five research reads, and posts. When those routes exist on a live key, posts and content cost more than the other reads (3 points versus 1 or 2, inside a 600-point daily allowance per founder). Do not prefetch posts for every row of the list.
+Public routes (magic link, redeem, connector and investor intro replies) are called with no credential, on `https://api.thenarro.com/public/standard/v1`. Do not call accept or decline from your server: those links are for the person Narro emailed.
 
 ## Layout
 
@@ -190,6 +406,8 @@ Authenticated pages use the existing shell: ink `#14202b`, green `#0f6e56`, 16px
 | Question | File |
 | --- | --- |
 | Which endpoint function? | `narro.ts` |
+| What works, what does not, live differences | `docs/endpoint-report.md` (`npm run check`) |
+| Founder onboarding, company profile, readiness | `src/features/onboarding/server.ts` |
 | Live or sample, token cache, intros, pipeline, profile mapping | `src/lib/portal.ts` |
 | When an intro blocks another request | `src/lib/engagement.ts` |
 | Investor page sections | `src/components/investor-record.tsx` |

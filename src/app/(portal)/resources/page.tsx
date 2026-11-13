@@ -31,7 +31,7 @@ export default function ResourcesPage() {
       <section className="panel" style={{ marginTop: 16 }}>
         <h2>Local stand-in</h2>
         <p>
-          With no key, every route above is answered from memory in this process. Status changes and introduction requests stick until the dev server restarts. Switch to live on Connect once <code>NARRO_PROGRAMS_KEY</code> is in <code>.env.local</code>. The same screens call the same paths.
+          With no key, every route above is answered from memory in this process. Status changes and introduction requests stick until the dev server restarts. Set <code>NARRO_PROGRAMS_API_KEY</code> (a sandbox <code>narro_pk_test_</code> key while you build) in <code>.env</code> and restart. The same screens call the same paths.
         </p>
       </section>
     </>

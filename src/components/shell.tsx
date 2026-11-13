@@ -69,6 +69,7 @@ export function Shell({
     { href: "/profile", label: "Profile" },
   ];
   const program = [
+    { href: "/onboarding", label: "Onboarding" },
     { href: "/matches", label: "Matches" },
     { href: "/network", label: "Network" },
     { href: "/events", label: "Events" },

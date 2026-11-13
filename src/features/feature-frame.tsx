@@ -8,8 +8,12 @@ export async function postFeature(path: string, action: string, extra: Record<st
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action, ...extra }),
   });
-  const body = (await response.json()) as { data?: unknown; message?: string };
-  if (!response.ok) throw new Error(body.message || "The call failed.");
+  const body = (await response.json()) as { data?: unknown; message?: string; code?: string; hint?: string | null; request_id?: string | null };
+  if (!response.ok) {
+    // Show the code, what to do next, and the request id to quote: everything the API gave, nothing invented.
+    const parts = [body.message || "The call failed.", body.code ? `(${body.code})` : "", body.hint ? `Next: ${body.hint}` : "", body.request_id ? `Request ${body.request_id}.` : ""];
+    throw new Error(parts.filter(Boolean).join(" "));
+  }
   return body.data;
 }
 

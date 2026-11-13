@@ -14,12 +14,19 @@ export type Args = Record<string, unknown>;
 export type Opts = { founderToken?: string; idempotencyKey?: string; signingSecret?: string; signal?: AbortSignal };
 type Spec = { q?: string[]; h?: Record<string, string>; fx?: Record<string, string>; set?: Args; mp?: 1; nb?: 1; retry?: 1; sig?: 1; anon?: 1; pub?: 1 };
 
+/** Every failure. `code` is specific in the sandbox and for founder-actionable cases; otherwise it is the category. Branch on `category` first. */
 export class NarroError extends Error {
   code: string; fix: string | null; status: number; requestId: string | null; retryAfter: number | null;
+  category: string | null = null; field: string | null = null; nextStep: { label?: string; href?: string } | string | null = null; body: unknown = null;
   constructor(code: string, message: string, fix: string | null, status: number, requestId: string | null, retryAfter: number | null = null) {
     super(message);
     this.name = "NarroError"; this.code = code; this.fix = fix; this.status = status; this.requestId = requestId; this.retryAfter = retryAfter;
   }
+}
+
+/** True when a route is not deployed yet: the front door answers a plain {"code":404,"message":...} or a problem 404 for an unknown path. */
+export function notDeployed(err: unknown): boolean {
+  return err instanceof NarroError && err.status === 404;
 }
 
 function env(name: string): string {
@@ -35,7 +42,12 @@ function toError(res: Response, d: any): NarroError {
   const ra = res.headers.get("retry-after") ?? d?.retry_after ?? d?.retryAfter ?? e.retryAfter;
   const retryAfter = ra == null || ra === "" || Number.isNaN(Number(ra)) ? null : Number(ra);
   const requestId = d?.request_id ?? d?.requestId ?? res.headers.get("X-Request-Id") ?? null;
-  return new NarroError(code, String(e.message ?? d?.detail ?? d?.message ?? d?.title ?? res.statusText), e.details?.nextStep?.label ?? FIX[res.status] ?? null, res.status, requestId, retryAfter);
+  // The problem body (RFC 9457): next_step is { label, href } or a step id; field and detail appear in detailed environments.
+  const next = d?.next_step ?? null;
+  const nextLabel = typeof next === "string" ? next : next?.label ? `${next.label}${next.href ? ` (${next.href})` : ""}` : null;
+  const err = new NarroError(code, String(e.message ?? d?.detail ?? d?.message ?? d?.title ?? res.statusText), nextLabel ?? FIX[res.status] ?? null, res.status, requestId, retryAfter);
+  err.category = d?.category ?? null; err.field = d?.field ?? null; err.nextStep = next; err.body = d;
+  return err;
 }
 
 function rawRequest(url: string, method: string, headers: Record<string, string>, body?: string): Promise<{ status: number; headers: Headers; text: string }> {
@@ -195,11 +207,11 @@ export const listIntros = founder("GET /me/intros", {q: ["limit","cursor"]});
 export const requestIntro = founder("POST /me/intros");
 export const getIntro = founder("GET /me/intros/{id}");
 export const withdrawIntro = founder("POST /me/intros/{id}:withdraw");
-export const listInvestors = founder("GET /me/investors", {q: ["stages","cheque_band","geography","tier","type","sectors","topic","warm_intro","status","facets","limit","cursor"]});
+export const listInvestors = founder("GET /me/investors", {q: ["stages","cheque_band","geography","tier","type","sectors","topics","warm_intro","status","facets","limit","cursor"]});
 export const getInvestor = founder("GET /me/investors/{ref}");
 export const investorInterests = founder("GET /me/investors/{ref}/interests");
-export const investorTopics = founder("GET /me/investors/{ref}/topics", {q: ["limit","cursor"]});
-export const investorActivity = founder("GET /me/investors/{ref}/activity", {q: ["limit","cursor"]});
+export const investorTopics = founder("GET /me/investors/{ref}/topics");
+export const investorActivity = founder("GET /me/investors/{ref}/activity");
 export const investorSimilar = founder("GET /me/investors/{ref}/similar", {q: ["limit"]});
 export const investorFit = founder("GET /me/investors/{ref}/fit");
 export const investorPosts = founder("GET /me/investors/{ref}/posts", {q: ["limit","cursor"]});
@@ -238,11 +250,23 @@ export const replayWebhookEvent = key("POST /webhook-events/{id}:replay", {nb: 1
 export const listWebhooks = key("GET /webhooks", {q: ["limit","cursor"]});
 export const createWebhook = key("POST /webhooks");
 export const createWidgetToken = key("POST /widget-tokens");
-export const getOpenApi = key("GET /openapi.json", { anon: 1 });
+export const getOpenApi = key("GET /openapi.json", { anon: 1, pub: 1 }); // no credential: public path. /programs/v1/openapi.json needs the key.
 export const readMagicLink = key("GET /auth/magic/{token}", { anon: 1, pub: 1 });
 export const submitMagicLink = key("POST /auth/magic/{token}", { anon: 1, pub: 1 });
 export const redeemAccessCode = key("POST /auth/redeem", { anon: 1, pub: 1 });
 export const resetSandbox = key("POST /sandbox:reset", { nb: 1 });
+// Sandbox controls (test keys only; a live key gets 403 sandbox_only). In the OpenAPI, not yet on the docs site.
+export const getSandboxWorkspace = key("GET /sandbox/workspace");
+export const triggerSandboxEvent = key("POST /sandbox/events:trigger");
+export const advanceSandboxIntro = key("POST /sandbox/intros/{id}:advance");
+
+// ---- PENDING: announced, NOT deployed yet (they answer 404 today). Not in the published OpenAPI. --------------
+// A company-profile write and a requirements (readiness) read. The final paths and shapes may change; check the
+// OpenAPI before relying on them. Callers must treat notDeployed(err) as "not available yet", never as a crash.
+// Until then, PATCH /cohorts/current/founders/{founder_id} (updateFounderDetails) carries the same company fields.
+// A refusal for an incomplete company profile is expected to use the code company_profile_incomplete.
+export const putFounderCompany = key("PUT /founders/{id}/company");
+export const getFounderRequirements = key("GET /founders/{id}/requirements");
 /** Signed-link replies. Narro hosts these for the connector or investor. A program reads status; it does not call them. */
 export const acceptConnectorIntro = key("POST /connector/intros/{id}:accept", { anon: 1, pub: 1 });
 export const declineConnectorIntro = key("POST /connector/intros/{id}:decline", { anon: 1, pub: 1 });
