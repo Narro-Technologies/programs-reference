@@ -303,6 +303,48 @@ export const getCohortRequirements = key("GET /cohorts/{id}/requirements", {fx: 
 export const getMyCompany = founder("GET /me/company");
 export const updateMyCompany = founder("PATCH /me/company");
 export const getMyRequirements = founder("GET /me/requirements");
+// ---- Ask Narro (the founder's personalised answers from Narro's assistant; read-only) ----------------------------
+// Needs the founder token: a partner key alone gets 403 founder_token_required for an open question. `ref` is the
+// founder's account ref (acc_..., from getAccount). A question ends as answered, failed (failure.next_step) or
+// cancelled, never as an error page: a slow or failed answer is a state, not an HTTP error.
+export type NarroAnswerState = "queued" | "working" | "answered" | "failed" | "cancelled";
+/** QueryResult (200) or QueryJob (202). While queued or working only id, state, thread_id and retry_after_seconds are set. */
+export type NarroAnswer = {
+  id: string; state: NarroAnswerState | string; intent?: string; thread_id?: string; question?: string;
+  answer_text?: string; answer?: { text: string; inference: boolean; refs: string[] }[];
+  /** Ask Narro only: why it failed and what to do next. */
+  failure?: { code: "timed_out" | "unavailable" | "withheld" | "not_answerable" | "interrupted" | string; message: string; next_step: "retry" | "rephrase" | "complete_profile" | "contact_support" | string };
+  /** company_profile_incomplete: the answer is general where the profile is missing; `missing` names the fields. */
+  notice?: { code: string; message: string; missing?: string[] };
+  regenerated_from?: string; retry_after_seconds?: number; created_at?: string; completed_at?: string;
+};
+export type NarroAnswerList = { data: NarroAnswer[]; next_cursor: string | null };
+/** POST returns 200 with the answer within about 6 seconds, else 202 with the id: poll getNarroAnswer or wait for the query.completed webhook. text: up to 500 characters. thread_id: a follow-up in an earlier conversation. */
+export const askNarro = founder("POST /founders/{ref}/queries");
+/** 202 while queued or working (wait retry_after_seconds), 200 when answered, failed or cancelled. */
+export const getNarroAnswer = founder("GET /founders/{ref}/queries/{query_ref}");
+/** History, newest first. Optional thread_id, limit (1 to 100) and cursor. */
+export const listNarroAnswers = founder("GET /founders/{ref}/queries", {q: ["thread_id","limit","cursor"]});
+/** Stops a queued or working question: 200 cancelled. A finished one comes back as it is. No body. */
+export const cancelNarroAnswer = founder("POST /founders/{ref}/queries/{query_ref}:cancel", {nb: 1});
+/** Runs a failed or cancelled question again under the same id: 200 with the answer, or 202. No body. */
+export const retryNarroAnswer = founder("POST /founders/{ref}/queries/{query_ref}:retry", {nb: 1});
+/** A new answer to the same question in the same conversation, under a new id (regenerated_from). No body. */
+export const regenerateNarroAnswer = founder("POST /founders/{ref}/queries/{query_ref}:regenerate", {nb: 1});
+/** A thumb on an answer: { ref, id, rating: "up" | "down" }. Founder token only. */
+export const feedbackNarroAnswer = queryFeedback;
+/** Poll until the question is answered, failed or cancelled, waiting retry_after_seconds between polls. A client timeout loses nothing: call this again with the id. */
+export async function waitForNarroAnswer(founderToken: string, ref: string, answer: NarroAnswer, o: { signal?: AbortSignal; onUpdate?: (a: NarroAnswer) => void } = {}): Promise<NarroAnswer> {
+  let current = answer;
+  while (current.state === "queued" || current.state === "working") {
+    o.signal?.throwIfAborted();
+    await sleep(Math.min(Math.max(current.retry_after_seconds ?? 3, 1), 10) * 1000);
+    current = await getNarroAnswer<NarroAnswer>(founderToken, { ref, query_ref: answer.id });
+    o.onUpdate?.(current);
+  }
+  return current;
+}
+
 /** Signed-link replies. Narro hosts these for the connector or investor. A program reads status; it does not call them. */
 export const acceptConnectorIntro = key("POST /connector/intros/{id}:accept", { anon: 1, pub: 1 });
 export const declineConnectorIntro = key("POST /connector/intros/{id}:decline", { anon: 1, pub: 1 });

@@ -65,6 +65,7 @@ export function Shell({
     { href: "/customers", label: "Customers", count: counts.customers },
     { href: "/pipeline", label: "Pipeline", count: counts.openIntros || counts.pipeline || undefined },
     { href: "/ask", label: "Ask" },
+    { href: "/ask-narro", label: "Ask Narro" },
     { href: "/modules", label: "Modules" },
     { href: "/profile", label: "Profile" },
   ];

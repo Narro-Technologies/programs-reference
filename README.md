@@ -12,7 +12,7 @@ Everything you need to integrate the [Narro Programs API](https://thenarro.com/d
 | Base URL | `https://api.thenarro.com/programs/v1` (same for sandbox and live) |
 | Contract | `standard.v1`. Every body carries `"schema_version": "standard.v1"` |
 | OpenAPI | `https://api.thenarro.com/public/standard/v1/openapi.json` (no credential), or `/programs/v1/openapi.json` with your key |
-| Docs | [Getting started](https://thenarro.com/docs/api/programs/quickstart), [Endpoints](https://thenarro.com/docs/api/programs/endpoints), [Errors](https://thenarro.com/docs/api/programs/errors), [Webhooks](https://thenarro.com/docs/api/programs/webhooks), [Rate limits](https://thenarro.com/docs/api/programs/rate-limits), [Go live](https://thenarro.com/docs/api/programs/go-live) |
+| Docs | [Getting started](https://thenarro.com/docs/api/programs/quickstart), [Ask Narro](https://thenarro.com/docs/api/programs/ask-narro), [Endpoints](https://thenarro.com/docs/api/programs/endpoints), [Errors](https://thenarro.com/docs/api/programs/errors), [Webhooks](https://thenarro.com/docs/api/programs/webhooks), [Rate limits](https://thenarro.com/docs/api/programs/rate-limits), [Go live](https://thenarro.com/docs/api/programs/go-live) |
 
 ## Status at a glance (sandbox on production, 2026-11-14)
 
@@ -249,7 +249,7 @@ Show the user `message` and `fix`, and log `request_id`. Codes that stay specifi
   | --- | --- |
   | `POST /matches` | 12 a call, 20 calls a day per founder |
   | Intros | 5 open and 10 per 30 days per founder |
-  | Founder questions | 10/min, 200/day, 500 chars |
+  | Founder questions and Ask Narro | 100/min, 2,000/day per founder (a safety ceiling; retries and regenerations count), 500 chars |
   | Investor and customer lists | 25 per page, 100 detail views a day per founder |
   | Founder tokens | 8 live per founder |
   | Network | Daily cap per cohort in live |
@@ -282,7 +282,13 @@ npm run check             # Node 22.18+
 8. network
 9. intros
 10. pipeline
-11. questions
+11. questions, then the Ask Narro flow (see [Ask Narro](#ask-narro)):
+    - ask a question, then poll until a final state;
+    - a follow-up in the same thread;
+    - cancel a `[slow]` question;
+    - retry a `[fail]` question;
+    - regenerate, then history and feedback;
+    - the partner key alone gets `founder_token_required`
 12. rounds, events and records
 13. modules and deliverables
 14. intake
@@ -306,7 +312,7 @@ It is safe for anyone to run with their own test key:
 
 Options:
 
-- `CHECK_ONLY=<area>` runs one area.
+- `CHECK_ONLY=<area>` runs one area (`CHECK_ONLY=ask-narro` runs the Ask Narro flow).
 - `CHECK_VERBOSE=1` prints failing bodies (redacted).
 - `CHECK_WEBHOOK_URL=` points the webhook step at a receiver you own.
 
@@ -354,6 +360,7 @@ screen (client component)
 | Customers | `/customers` | Customer targets. Request or withdraw an introduction on the row |
 | Pipeline | `/pipeline` | Cards you have touched, plus every introduction and its status |
 | Ask | `/ask` | One question for this seat, then useful / not useful |
+| Ask Narro | `/ask-narro` | Personalised answers from Narro's assistant: states with polling, cancel, retry, regenerate, follow-ups, history |
 | Modules | `/modules` | Cohort modules. Open one to load its materials |
 | Profile | `/profile` | Account link and the seat profile you submit |
 
@@ -454,6 +461,33 @@ Each program tab is `src/features/<name>/server.ts` plus `view.tsx`, and `src/ap
 Ask (`src/components/ask-board.tsx`, `src/app/api/ask/route.ts`) posts the question to `POST /founders/{ref}/query` and feedback to `POST /founders/{ref}/query/{id}/feedback`. Feedback stays disabled until the answer has an id.
 
 A screen that says the key lacks a scope is working. Show that error. Do not hide the button. A test key holds every partner scope (24); a live key carries the scopes it was made with. Trust the response.
+
+## Ask Narro
+
+Ask Narro lets a founder ask Narro's assistant a question in their own words, inside your app, and get the answer they would get on thenarro.com: personalised to their company, matches and network. It is read-only through the API. The answers also appear in the founder's Narro chat; there is one shared memory.
+
+It needs the **founder token**. A partner key alone can ask list questions ("list my investors") but an open question gets `403 founder_token_required`. The minting key needs the `queries.ask` scope. `{ref}` is the founder's account ref (`acc_...`, from `getAccount`).
+
+| Function in `narro.ts` | Call | Answer |
+| --- | --- | --- |
+| `askNarro(token, { ref, text, thread_id? })` | `POST /founders/{ref}/queries` | `200` with the answer within about 6 seconds, else `202` with the id |
+| `getNarroAnswer(token, { ref, query_ref })` | `GET /founders/{ref}/queries/{query_ref}` | `202` while `queued` or `working`, `200` when done |
+| `listNarroAnswers(token, { ref, thread_id?, limit?, cursor? })` | `GET /founders/{ref}/queries` | History, newest first |
+| `cancelNarroAnswer(token, { ref, query_ref })` | `POST .../queries/{query_ref}:cancel` | `200` `cancelled` |
+| `retryNarroAnswer(token, { ref, query_ref })` | `POST .../queries/{query_ref}:retry` | Same id: `200` or `202` |
+| `regenerateNarroAnswer(token, { ref, query_ref })` | `POST .../queries/{query_ref}:regenerate` | A new id, `regenerated_from` names the old one |
+| `feedbackNarroAnswer(token, { ref, id, rating })` | `POST /founders/{ref}/query/{id}/feedback` | `up` or `down` |
+
+`waitForNarroAnswer(token, ref, answer)` polls until the question is final, waiting `retry_after_seconds` between polls.
+
+- **States:** `queued`, `working`, `answered` (show `answer_text`, Markdown), `failed` (`failure.code`, `failure.message` for the founder, `failure.next_step`: `retry`, `rephrase`, `complete_profile` or `contact_support`) and `cancelled`. A slow or failed answer is a state, never an HTTP error.
+- **Get the answer:** poll, or wait for the `query.completed` webhook (`data.object_id` and `data.state`, then GET the question). A client timeout never loses the answer: the work goes on, and the answer is there the next time you poll or list.
+- **Follow-ups:** every answer has a `thread_id`. Send it with the next question to stay in the conversation. Without it a new conversation starts.
+- **Incomplete profile:** an answer can carry `notice.code = company_profile_incomplete` and `notice.missing`. Show it, send the fields (see the company profile), then ask again.
+- **Sandbox:** answers come from synthetic data, without a model; there are no limits. `[slow]` in the question makes it take 20 seconds (cancel it), `[fail]` makes the first attempt fail (retry it).
+- **Live:** up to 100 questions a minute and 2,000 a day per founder, a safety ceiling; retries and regenerations count. Over it: `429 rate_limited` with `Retry-After`.
+
+The screen is `src/features/ask-narro/view.tsx` (route `/ask-narro`), with `server.ts` and `src/app/api/ask-narro/route.ts` (`bindMember`, actions `ask`, `get`, `list`, `cancel`, `retry`, `regenerate`, `feedback`). It asks a question, shows the state and polls after `retry_after_seconds`, offers Cancel while it works, Retry when it failed or was cancelled, Regenerate and Useful / Not useful on an answer, keeps follow-ups in the same thread, lists the history and shows the incomplete-profile notice. An error shows the code and the `next_step`. The earlier Ask screen (`/ask`) uses the older `POST /founders/{ref}/query`.
 
 ## Copying one feature
 

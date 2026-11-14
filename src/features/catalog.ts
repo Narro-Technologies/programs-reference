@@ -3,6 +3,7 @@ export const CATALOG = [
   { href: "/customers", title: "Customers", files: ["src/components/customers-board.tsx", "src/app/api/customers/route.ts"], calls: "GET /me/customers, POST /me/intros" },
   { href: "/pipeline", title: "Pipeline", files: ["src/components/pipeline-board.tsx", "src/app/api/pipeline/route.ts", "src/app/api/intros/route.ts"], calls: "GET /me/pipeline, PATCH /me/pipeline, POST /me/intros/{id}:withdraw" },
   { href: "/ask", title: "Ask", files: ["src/components/ask-board.tsx", "src/app/api/ask/route.ts"], calls: "POST /founders/{ref}/query, POST /founders/{ref}/query/{id}/feedback" },
+  { href: "/ask-narro", title: "Ask Narro", files: ["src/features/ask-narro/server.ts", "src/features/ask-narro/view.tsx", "src/app/api/ask-narro/route.ts"], calls: "POST /founders/{ref}/queries, GET /founders/{ref}/queries/{id}, GET /founders/{ref}/queries, POST /founders/{ref}/queries/{id}:cancel, :retry, :regenerate, POST /founders/{ref}/query/{id}/feedback" },
   { href: "/modules", title: "Modules", files: ["src/components/modules-board.tsx", "src/app/api/modules/route.ts"], calls: "GET /modules, GET /modules/{id}/materials" },
   { href: "/profile", title: "Profile", files: ["src/components/profile-board.tsx", "src/app/api/profile/route.ts"], calls: "GET /me/account, POST /me/profile" },
   { href: "/matches", title: "Masked matches", files: ["src/features/matches/server.ts", "src/features/matches/view.tsx"], calls: "GET /me/matches/investors, GET /me/targets/customers, POST /matches, GET /me/statuses" },

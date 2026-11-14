@@ -2,6 +2,7 @@
 //
 //   npm run check                      # reads .env (NARRO_PROGRAMS_API_TEST_KEY, or NARRO_PROGRAMS_API_KEY if it is a test key)
 //   CHECK_ONLY=intros npm run check    # only the steps whose area contains "intros"
+//   CHECK_ONLY=ask-narro npm run check # only the Ask Narro flow (ask, poll, follow-up, cancel, retry, regenerate, history)
 //   CHECK_WEBHOOK_URL=https://your.receiver/narro npm run check   # register your own receiver instead of example.com
 //
 // Safety:
@@ -67,7 +68,8 @@ const LIVE: Record<string, string> = {
   network: "Live needs the network.read scope on the key that minted the token, and a cohort cap per day (network_limit_reached).",
   intros: "Live intros email real connectors/investors and are billed (GET /billing/intro-charges). 5 open and 10 per 30 days per founder in live (sandbox founders are exempt). Accept/decline happen by signed links, not your server.",
   pipeline: "Same in live.",
-  queries: "10 a minute and 200 a day per founder in live (sandbox founders are exempt); 500 characters a question.",
+  queries: "Up to 100 a minute and 2,000 a day per founder in live, a safety ceiling (sandbox has no limits); 500 characters a question. A list question may be asked with the partner key; an open question needs the founder token.",
+  "ask-narro": "Live answers come from Narro's assistant and can take a few minutes: the POST answers 200 within about 6 seconds, else 202; poll or wait for query.completed. A client timeout never loses the answer. Same states, cancel, retry, regenerate, threads and history as the sandbox, which answers from synthetic data without a model; [slow] and [fail] are sandbox test markers. Retries and regenerations count toward the 100 a minute and 2,000 a day ceiling.",
   rounds: "Live needs rounds.read/rounds.write on the key.",
   events: "Live needs events.read / events.full. Registrations for real people.",
   modules: "Same in live; modules and materials are visible to real founders.",
@@ -443,12 +445,14 @@ async function main(): Promise<void> {
     const qid = first(q, (b) => b.id);
     if (qid) await F({ area: "queries", op: "POST /founders/{ref}/query/{id}/feedback", path: { ref: accRef, id: qid }, body: { rating: "up" } });
     else blocked("queries", "POST /founders/{ref}/query/{id}/feedback", "the question returned no id");
-    const pq = await call({ area: "queries", op: "POST /founders/{ref}/queries", path: { ref: accRef }, body: { text: "Summarise this founder's open introductions." } });
+    // A list question: the partner key may ask these. An open question needs the founder token (see askNarroFlow).
+    const pq = await call({ area: "queries", op: "POST /founders/{ref}/queries", path: { ref: accRef }, body: { text: "List my investors." } });
     const pqid = first(pq, (b) => b.id ?? b.query_ref);
     if (pqid) await call({ area: "queries", op: "GET /founders/{ref}/queries/{query_ref}", path: { ref: accRef, query_ref: pqid } });
     else blocked("queries", "GET /founders/{ref}/queries/{query_ref}", "no query ref came back");
   } else for (const op of ["POST /founders/{ref}/query", "POST /founders/{ref}/query/{id}/feedback", "POST /founders/{ref}/queries", "GET /founders/{ref}/queries/{query_ref}"])
     blocked("queries", op, `the {ref} is an acc_ id; GET /me/account did not give one (got "${accRef || "nothing"}")`);
+  await askNarroFlow(/^acc_/.test(accRef) ? accRef : "", F, fresh);
   if (token) await F({ area: "founders", op: "POST /me/account:confirm-link", body: { confirm: true }, expect: [200, 409], note: "Only meaningful when a link is pending." });
   if (token) await F({ area: "founders", op: "POST /me/profile", body: { legal_name: "Check Founder", preferred_name: "Check", company_legal_name: "Check Robotics Inc.", dba: "none", role: "ceo", email, sector: ["Robotics"], stage: "seed", website: "https://example.com" } });
 
@@ -564,6 +568,121 @@ async function main(): Promise<void> {
   await call({ area: "sandbox", op: "GET /sandbox/workspace", note: "After the run: founders this key connected." }).then((r) => {
     if (r && r.status < 300) rows[rows.length - 1].note += ` founders=${r.body.founders}, expires_at=${r.body.expires_at}`;
   });
+}
+
+// ---------- Ask Narro: the founder's personalised answers --------------------------------------------------------
+// Ask, poll to a final state, a follow-up in the same thread, cancel a [slow] question, retry a [fail] question, regenerate,
+// history, feedback, and the partner key alone (founder_token_required). [slow] and [fail] are sandbox test markers.
+
+async function askNarroFlow(ref: string, F: (spec: Omit<CallSpec, "token">) => Promise<Res | null>, fresh: () => Promise<string>): Promise<void> {
+  const area = "ask-narro";
+  if (!want(area)) return;
+  const OPS = ["POST /founders/{ref}/queries", "GET /founders/{ref}/queries/{query_ref}", "GET /founders/{ref}/queries", "POST /founders/{ref}/queries/{query_ref}:cancel", "POST /founders/{ref}/queries/{query_ref}:retry", "POST /founders/{ref}/queries/{query_ref}:regenerate", "POST /founders/{ref}/query/{id}/feedback"];
+  if (!ref) { for (const op of OPS) blocked(area, op, "no acc_ ref: GET /me/account did not give one", "founder token"); return; }
+  const base = `/founders/${ref}/queries`;
+  const QUESTION = "How should I prepare for my first investor meetings?";
+  const last = (): Row | undefined => rows[rows.length - 1];
+  // Add what the harness checked to the row of the call; a check that fails turns a PASS into a FAIL.
+  const mark = (row: Row | undefined, ok: boolean, pass: string, fail: string): void => {
+    if (!row) return;
+    row.note = `${row.note ? `${row.note} ` : ""}${ok ? pass : fail}`.trim();
+    if (!ok && row.verdict !== "BLOCKED") row.verdict = "FAIL";
+  };
+  const isFinal = (state: unknown) => state === "answered" || state === "failed" || state === "cancelled";
+  // Poll silently (no table row per poll), waiting retry_after_seconds between polls, until the question is final.
+  const settle = async (first: Res | null, id: string): Promise<Json> => {
+    let body: Json = first?.body ?? {};
+    const deadline = Date.now() + 90_000;
+    while (!isFinal(body.state) && Date.now() < deadline) {
+      await sleep(Math.min(Math.max(Number(body.retry_after_seconds) || 3, 1), 5) * 1000);
+      const next = await fetchJson("GET", `${base}/${id}`, await fresh());
+      if (!next?.state) break;
+      body = { ...body, ...next };
+    }
+    return body;
+  };
+  const ask = (text: string, extra: Json = {}, note = "") => F({ area, op: "POST /founders/{ref}/queries", path: { ref }, body: { text, ...extra }, expect: [200, 202], note });
+  const read = (id: string, note = "") => F({ area, op: "GET /founders/{ref}/queries/{query_ref}", path: { ref, query_ref: id }, note });
+  const shape = (b: Json) => /^qry_/.test(b?.id ?? "") && /^thr_/.test(b?.thread_id ?? "") && b?.intent === "ask_narro";
+
+  // 1. Ask. 200 within about 6 seconds, else 202 with an id and a thread.
+  const first = await ask(QUESTION, {}, "An open question with the founder token: 200 within about 6 seconds, else 202.");
+  const askRow = last();
+  const id1 = String(first?.body?.id ?? "");
+  const thread = String(first?.body?.thread_id ?? "");
+  if (!first || first.status >= 300 || !id1) {
+    for (const op of OPS.slice(1)) blocked(area, op, "the first question was not accepted", "founder token");
+  } else {
+    mark(askRow, shape(first.body), `state=${first.body.state}; intent=ask_narro; thread_id present.`, "expected a qry_ id, a thr_ thread_id and intent=ask_narro.");
+
+    // 2. Poll until a final state.
+    const done = await settle(first, id1);
+    const got = await read(id1, "Polled until a final state.");
+    mark(last(), got?.body?.state === "answered" && typeof got.body.answer_text === "string" && got.body.answer_text.length > 0, `state=answered; answer_text ${String(got?.body?.answer_text ?? "").length} chars.`, `expected answered with answer_text, got state=${got?.body?.state ?? done.state}${got?.body?.failure ? ` (${got.body.failure.code}, next_step=${got.body.failure.next_step})` : ""}.`);
+    if (got?.body?.notice) rows[rows.length - 1].note += ` notice=${got.body.notice.code}.`;
+
+    // 3. A follow-up in the same thread.
+    const follow = await ask("And what should I leave out of the deck?", { thread_id: thread }, "A follow-up: the thread_id of the first answer.");
+    const followRow = last();
+    const idF = String(follow?.body?.id ?? "");
+    if (follow && follow.status < 300 && idF) {
+      const doneF = await settle(follow, idF);
+      mark(followRow, follow.body.thread_id === thread && idF !== id1 && doneF.state === "answered", `same thread_id; new id; state=answered.`, `expected the same thread_id, a new id and state=answered, got thread_id ${follow.body.thread_id === thread ? "same" : "different"}, state=${doneF.state}.`);
+    }
+
+    // 4. Cancel a [slow] question.
+    const slow = await ask("[slow] Summarise the investor landscape for seed robotics.", {}, "Sandbox marker: the answer takes 20 seconds, so the POST answers 202.");
+    const slowRow = last();
+    const idS = String(slow?.body?.id ?? "");
+    mark(slowRow, slow?.status === 202 && (slow.body.state === "queued" || slow.body.state === "working"), "202 and still working, as [slow] should.", `expected 202 queued or working, got ${slow?.status} state=${slow?.body?.state}.`);
+    if (idS && slow && slow.status < 300) {
+      const cancelled = await F({ area, op: "POST /founders/{ref}/queries/{query_ref}:cancel", path: { ref, query_ref: idS }, note: "No body." });
+      mark(last(), cancelled?.status === 200 && cancelled.body?.state === "cancelled", "200 and state=cancelled.", `expected 200 cancelled, got state=${cancelled?.body?.state}.`);
+      const after = await read(idS, "After cancel: the question stays cancelled.");
+      mark(last(), after?.status === 200 && after.body?.state === "cancelled", "still cancelled.", `expected cancelled, got state=${after?.body?.state}.`);
+    } else blocked(area, "POST /founders/{ref}/queries/{query_ref}:cancel", "the [slow] question was not accepted", "founder token");
+
+    // 5. Retry a [fail] question: the first attempt fails with next_step retry, the retry answers under the same id.
+    const bad = await ask("[fail] How should I prepare for a bridge round?", {}, "Sandbox marker: the first attempt fails.");
+    const badRow = last();
+    const idB = String(bad?.body?.id ?? "");
+    if (idB && bad && bad.status < 300) {
+      const failed = await settle(bad, idB);
+      mark(badRow, failed.state === "failed" && failed.failure?.next_step === "retry", `state=failed; failure.code=${failed.failure?.code}; next_step=retry.`, `expected state=failed with next_step=retry, got state=${failed.state}, next_step=${failed.failure?.next_step}.`);
+      await sleep(Math.min(Number(failed.retry_after_seconds) || 0, 3) * 1000);
+      const retried = await F({ area, op: "POST /founders/{ref}/queries/{query_ref}:retry", path: { ref, query_ref: idB }, note: "No body. Same id." });
+      const retryRow = last();
+      if (retried && retried.status < 300) {
+        const end = await settle(retried, idB);
+        mark(retryRow, retried.body?.id === idB && end.state === "answered", "same id; state=answered.", `expected the same id and state=answered, got state=${end.state}.`);
+      }
+    } else blocked(area, "POST /founders/{ref}/queries/{query_ref}:retry", "the [fail] question was not accepted", "founder token");
+
+    // 6. Regenerate: a new answer to the same question, in the same conversation, under a new id.
+    const regen = await F({ area, op: "POST /founders/{ref}/queries/{query_ref}:regenerate", path: { ref, query_ref: id1 }, note: "No body." });
+    const regenRow = last();
+    if (regen && regen.status < 300) {
+      const idR = String(regen.body?.id ?? "");
+      const endR = await settle(regen, idR);
+      mark(regenRow, idR !== id1 && endR.regenerated_from === id1 && endR.thread_id === thread && endR.state === "answered", "new id; regenerated_from the first answer; same thread; state=answered.", `expected a new id, regenerated_from=the first id, the same thread and state=answered, got state=${endR.state}.`);
+    }
+
+    // 7. History, newest first, and one conversation.
+    const list = await F({ area, op: "GET /founders/{ref}/queries", path: { ref }, query: { limit: 20 } });
+    const items: Json[] = Array.isArray(list?.body?.data) ? list!.body.data : [];
+    const newestFirst = items.every((item, i) => i === 0 || String(items[i - 1].created_at) >= String(item.created_at));
+    mark(last(), items.some((item) => item.id === id1) && newestFirst, `${items.length} items, newest first, includes the first question.`, `expected the first question in the list, newest first (${items.length} items, newest first: ${newestFirst}).`);
+    const inThread = await F({ area, op: "GET /founders/{ref}/queries", path: { ref }, query: { thread_id: thread, limit: 20 }, note: "One conversation." });
+    const threadItems: Json[] = Array.isArray(inThread?.body?.data) ? inThread!.body.data : [];
+    mark(last(), threadItems.length >= 2 && threadItems.every((item) => item.thread_id === thread), `${threadItems.length} items, all in the thread.`, `expected at least 2 items, all with thread_id=${thread ? "the thread" : "?"}, got ${threadItems.length}.`);
+
+    // Feedback on the first answer.
+    await F({ area, op: "POST /founders/{ref}/query/{id}/feedback", path: { ref, id: id1 }, body: { rating: "up" }, note: "Founder token only." });
+  }
+
+  // 8. A partner key alone gets founder_token_required for an open question.
+  const keyOnly = await call({ area, op: "POST /founders/{ref}/queries", path: { ref }, body: { text: QUESTION }, expected: { status: [403], why: "Partner key alone: founder_token_required." } });
+  if (keyOnly) mark(last(), keyOnly.status === 403 && keyOnly.body?.code === "founder_token_required", `code=${keyOnly.body?.code}.`, `expected 403 founder_token_required, got ${keyOnly.status} ${keyOnly.body?.code ?? ""}.`);
 }
 
 const COMPANY = { company_name: "Bare Robotics", industry: "technology", company_stage: "seed", city: "Toronto", province: "Ontario", country: "Canada",
