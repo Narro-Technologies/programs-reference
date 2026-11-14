@@ -20,7 +20,7 @@ Everything you need to integrate the [Narro Programs API](https://thenarro.com/d
 
 | Works today | Closed by design | Watch out |
 | --- | --- | --- |
-| Founder tokens, the company profile and requirements (live since 2026-11-13), matching status, investor and customer directories, all 7 investor research reads, matches, network (7 questions), intros, pipeline, questions, rounds, records, modules (create and delete), deliverables, intake, roster, codes, webhooks (create and delete) and sandbox controls | Events and widget tokens answer `403 product_unavailable` (Events, Widgets and Companies are closed) | Founder tokens last 15 minutes: re-mint after `refresh_after`. 14+ working routes are only in the OpenAPI, not on the docs site. Gated features answer `409 company_profile_incomplete` until the company profile is complete, in sandbox and live |
+| Founder tokens, the company profile and requirements (live since 2026-11-13), matching status, investor and customer directories, all 7 investor research reads, matches, network (7 questions), intros, pipeline, questions, rounds, records, modules (create and delete), deliverables, intake, roster, codes, webhooks (create and delete) and sandbox controls | Events and widget tokens answer `403 product_unavailable` (Events, Widgets and Companies are closed) | Founder tokens last 15 minutes: re-mint after `refresh_after`. Gated features answer `409 company_profile_incomplete` until the company profile is complete, in sandbox and live |
 
 ## Integrate in your own project
 
@@ -51,7 +51,7 @@ These steps assume a server you control: Node 18+ for the client, Node 22.18+ fo
 
 5. **Connect a founder** when they sign in on your platform: `createFounderToken({ program_email, consent | terms_evidence, profile?, company? })`.
    - **Tokens last 15 minutes: re-mint.** Cache the token on your server and mint the next one once `refresh_after` passes (5 minutes before `expires_at`). On a 401 with a founder token, re-mint once and retry.
-   - **Minting again rotates the token.** The answer carries `rotation_overlap_seconds` (120). The previous token for that founder stops working that many seconds after the new mint, long before its own `expires_at`. Keep one cache entry per founder and always use the newest token. Never hold two tokens for one founder in different places. The docs' "8 live per founder" is a cap, not a guarantee that older tokens keep working.
+   - **Minting again rotates the token.** The answer carries `rotation_overlap_seconds` (120). The previous token for that founder stops working that many seconds after the new mint, long before its own `expires_at`. Keep one cache entry per founder and always use the newest token. Never hold two tokens for one founder in different places.
    - Never send it to the browser. Your backend proxies the founder's reads.
 
 6. **Send the company profile** with `replaceFounderCompany({ founder_id, company_name, industry, company_stage, city, country, ... })`. You can also send a `company` block on the first `createFounderToken`; see [Founder lifecycle](#founder-lifecycle).
@@ -97,8 +97,8 @@ Older names (`NARRO_PROGRAMS_KEY`, `NARRO_PROGRAMS_API_BASE`, `PORTAL_DATA`) are
 | Founders you connect | Kept in the key's sandbox workspace and erased 7 days after the key's last call (`GET /sandbox/workspace`) | Added to your live roster with a Narro account |
 | Matching | Instant once the company profile is complete. Without it, gated calls answer `409 company_profile_incomplete`, exactly like live | queued → enriching → curating → ready. Can take hours (LinkedIn research about 2 h), and can wait for the founder to verify their email or opt in |
 | Billing | Never billed | Needs a plan or funded balance, otherwise `402 plan_or_card_required` with `next_step`. Intros are billed |
-| Rate limits | No `RateLimit-*` headers on API calls, and the Hub treats the sandbox as unlimited (the docs still list fixed test limits). Per-route caps still apply | Your tier (`X-Narro-Tier`, `RateLimit-*` headers). See [Rate limits](#rate-limits) |
-| Errors | Mixed: some specific codes (`email_mismatch`, `founder_token_required`, `intro_duplicate_open`), validation errors generic | Generic by design. Only founder-actionable codes stay specific. The Hub's Founder access page has the real reason for founder-token refusals |
+| Rate limits | Never rate limited: no 429 from the gateway, no `RateLimit-*` or `X-Narro-Tier` headers, and the per-founder caps (matches, intros, questions) do not apply | Your tier (`X-Narro-Tier`, `RateLimit-*` headers). See [Rate limits](#rate-limits) |
+| Errors | Detailed: code, `field`, `detail` and field-level `errors` | Detailed for validation (`missing_field`, `malformed_field`, `invalid_enum`), the company codes, `consent_required` and `product_unavailable`. Generic for everything else (`request_not_permitted`, …). The Hub's Founder access page has the real reason for founder-token refusals |
 | Sandbox controls | `/sandbox:reset`, `/sandbox/workspace`, `/sandbox/events:trigger`, `/sandbox/intros/{id}:advance` | `403 sandbox_only` |
 | Key status | `active_test` | Must be `active`. Any other status answers a generic `403 request_not_permitted`. Check `GET /partner/keys/{key_ref}/status` |
 | Ids | Sandbox ids do not carry over to live | Fresh ids |
@@ -241,9 +241,9 @@ Show the user `message` and `fix`, and log `request_id`. Codes that stay specifi
 
 ## Rate limits
 
-- **Sandbox:** no gateway rate-limit headers on API calls, and the Hub treats test keys as unlimited. The Rate limits docs page still lists fixed test-key limits (600/min per key, 60/min per founder), so handle a 429 anyway.
-- **Live:** limits follow your tier. Every live response names it in `X-Narro-Tier` and carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. Tier 1 is 60/min per key and 20/min per founder. Tiers move up automatically with healthy usage. Read the headers; do not hard-code numbers.
-- **Per-route caps (both modes):**
+- **Sandbox:** test keys, the founder tokens they mint, and every call on the sandbox cohort are never rate limited. There is no 429 from the gateway and no `RateLimit-*` or `X-Narro-Tier` headers, and the per-founder caps below do not apply. Keep your 429 handling anyway: it is the live path.
+- **Live:** every tier has the same per-minute limits for now: 600 per key, 60 per founder and 300 per network address. A server calling from one address therefore sees `RateLimit-Limit: 300`, the tightest limit that applies. Every live response names the tier in `X-Narro-Tier` and carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. Read the headers; do not hard-code numbers.
+- **Per-founder caps (live):**
 
   | Route | Cap |
   | --- | --- |
@@ -453,7 +453,7 @@ Each program tab is `src/features/<name>/server.ts` plus `view.tsx`, and `src/ap
 
 Ask (`src/components/ask-board.tsx`, `src/app/api/ask/route.ts`) posts the question to `POST /founders/{ref}/query` and feedback to `POST /founders/{ref}/query/{id}/feedback`. Feedback stays disabled until the answer has an id.
 
-A screen that says the key lacks a scope is working. Show that error. Do not hide the button. On 2026-11-13 a sandbox key was allowed every route (see `docs/endpoint-report.md`); a live key carries the scopes Narro set for your program. Trust the response.
+A screen that says the key lacks a scope is working. Show that error. Do not hide the button. A test key holds every partner scope (24); a live key carries the scopes it was made with. Trust the response.
 
 ## Copying one feature
 

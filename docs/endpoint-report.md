@@ -38,17 +38,27 @@ Live was compared using read-only GETs only. No live writes were made.
   - always use the newest token after a mint;
   - re-mint once `refresh_after` passes;
   - on a 401, re-mint once and retry, noting the first answer.
-- **Docs gap (not a server bug):** the Endpoints page says "Minting another does not cut off the earlier ones at once" and "8 live for each founder". It should say plainly that a new mint retires the previous token after `rotation_overlap_seconds`, so integrations keep one token per founder.
+
+## Re-verified on 2026-11-14 (live docs and live API, test key)
+
+Now fixed, so dropped from the open list:
+
+| Earlier gap | Now |
+| --- | --- |
+| Sandbox rate limits | The Rate limits and Sandbox pages say test keys are never limited, with no `RateLimit-*` or `X-Narro-Tier` headers. Sandbox `GET /ping` carries neither |
+| Live `RateLimit-Limit: 300` vs a 180 tier figure | The tier table says 600 per key on every tier, and 300 is the per-address limit, which the header reports as the tightest |
+| Test-key scopes | The Quickstart and Sandbox pages say a test key holds every partner scope (24), `roster.write` and `codes.manage` included |
+| `If-Match` on rounds | A round answer's `ETag` is `"<Round.version>"`. A `PATCH` with that ETag answers 200, and so does one with the bare version. The docs say so |
+| `codes:issue` `founder_ids` | Accepts an `fdr_` id (200), and the docs say it takes either id. Revoke answers 200 with no body; a body answers a clear `400 malformed_field: This route takes no body.` |
+| Company fields in two places | Documented: `company` is canonical, and the `profile` fields are lenient aliases (`intake_policy` in the requirements) |
 
 ## Still open
 
-1. **Rate limits in the docs vs the sandbox.** The Rate limits page lists fixed test-key limits and says every response carries `RateLimit-*`. Sandbox API responses carry none, and the Hub treats the sandbox as unlimited.
-2. **The live tier header.** A live tier_2 key answers `RateLimit-Limit: 300`, while the tier table says 180 a minute per key.
-3. **Test-key scopes.** The docs say a test key lacks `roster.write` and `codes.manage`, but roster loads and code issue/revoke succeed with it.
-4. **Founder token with only `member_id`.** It answers `email_mismatch`, where `missing_field: program_email` would say what to do.
-5. **`If-Match` on rounds.** It takes `Round.version`, not the `ETag` header the response also carries.
-6. **`codes:issue`.** Its `founder_ids` field takes roster member ids, not `fdr_` ids.
-7. **Company fields in two places.** `company_name` can go in `profile` and in `company`. The requirements answer now separates them (`intake_policy`), but the founder-token request still accepts both.
+1. **Founder token with only `member_id`.**
+   - **Request:** `POST /founder-tokens` with `{ "member_id": "mem_test_0001" }` and no `program_email`.
+   - **Answer:** `422 email_mismatch`, "Email differs from roster or code-bound program email", `field: program_email`, detail "does not match the program roster".
+   - **Problem:** no email was sent, so the answer points at the wrong cause.
+   - **Better:** `400 missing_field` with `field: program_email`, since the email is the identifier and `member_id` alone is not enough.
 
 ## Live vs sandbox
 
@@ -68,7 +78,7 @@ Verdicts: **PASS** answered as documented and the body matches the OpenAPI schem
 
 ### auth
 
-Live mode: Same call. A live key that is not Active answers every request with a generic 403 request_not_permitted. Live responses carry X-Narro-Tier and RateLimit-* headers (tier 1: 60/min per key, 20/min per founder).
+Live mode: Same call. A live key that is not Active answers every request with a generic 403 request_not_permitted. Live responses carry X-Narro-Tier and RateLimit-* headers (600/min per key, 60 per founder, 300 per address on every tier for now; the header shows the tightest, usually 300). Test keys are never rate limited.
 
 | Verdict | Operation | Auth | Status | Code | Schema | Error says what to do | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -90,7 +100,7 @@ Live mode: Does not exist on a live key (sandbox_only / 404).
 
 ### cohort
 
-Live mode: current is the live cohort. Live roster writes need roster.write, codes need codes.manage (test keys carry neither).
+Live mode: current is the live cohort. Live roster writes need roster.write and codes need codes.manage on the live key. A test key holds every partner scope (24).
 
 | Verdict | Operation | Auth | Status | Code | Schema | Error says what to do | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -185,7 +195,7 @@ Live mode: Live research reads depend on Narro's research for that investor; lis
 
 ### matches
 
-Live mode: POST /matches: at most 12 a call and 20 calls a day per founder, in live and sandbox. Live needs a plan or funded balance (402 plan_or_card_required).
+Live mode: POST /matches: at most 12 a call and 20 calls a day per founder in live (sandbox founders are exempt). Live needs a plan or funded balance (402 plan_or_card_required).
 
 | Verdict | Operation | Auth | Status | Code | Schema | Error says what to do | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -211,7 +221,7 @@ Live mode: Live needs the network.read scope on the key that minted the token, a
 
 ### intros
 
-Live mode: Live intros email real connectors/investors and are billed (GET /billing/intro-charges). 5 open and 10 per 30 days per founder. Accept/decline happen by signed links, not your server.
+Live mode: Live intros email real connectors/investors and are billed (GET /billing/intro-charges). 5 open and 10 per 30 days per founder in live (sandbox founders are exempt). Accept/decline happen by signed links, not your server.
 
 | Verdict | Operation | Auth | Status | Code | Schema | Error says what to do | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -235,7 +245,7 @@ Live mode: Same in live.
 
 ### queries
 
-Live mode: 10 a minute and 200 a day per founder, 500 characters a question, in both modes.
+Live mode: 10 a minute and 200 a day per founder in live (sandbox founders are exempt); 500 characters a question.
 
 | Verdict | Operation | Auth | Status | Code | Schema | Error says what to do | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- |

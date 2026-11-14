@@ -55,19 +55,19 @@ function pickTestKey(): string {
 // ---------- what the docs say would differ in live mode, per area ------------------------------------------
 
 const LIVE: Record<string, string> = {
-  auth: "Same call. A live key that is not Active answers every request with a generic 403 request_not_permitted. Live responses carry X-Narro-Tier and RateLimit-* headers (tier 1: 60/min per key, 20/min per founder).",
+  auth: "Same call. A live key that is not Active answers every request with a generic 403 request_not_permitted. Live responses carry X-Narro-Tier and RateLimit-* headers (600/min per key, 60 per founder, 300 per address on every tier for now; the header shows the tightest, usually 300). Test keys are never rate limited.",
   sandbox: "Does not exist on a live key (sandbox_only / 404).",
-  cohort: "current is the live cohort. Live roster writes need roster.write, codes need codes.manage (test keys carry neither).",
+  cohort: "current is the live cohort. Live roster writes need roster.write and codes need codes.manage on the live key. A test key holds every partner scope (24).",
   founders: "Enroll mode adds a REAL founder to the live roster and creates a Narro account; consent must come from a real founder. Production errors are generic: the Hub Founder access page has the real reason.",
   company: "Live: details land on the real company record and listing. Values the founder or Narro already hold are never overwritten.",
   matching: "Sandbox is instant and synthetic. Live: queued -> enriching -> curating -> ready, LinkedIn research can take about 2 hours; poll /me/matches/status or listen for matches.published.",
   directory: "Live lists are real investors: 25 per page and 100 detail views a day per founder. Empty until matching is ready.",
   research: "Live research reads depend on Narro's research for that investor; lists can be empty ('nothing collected yet').",
-  matches: "POST /matches: at most 12 a call and 20 calls a day per founder, in live and sandbox. Live needs a plan or funded balance (402 plan_or_card_required).",
+  matches: "POST /matches: at most 12 a call and 20 calls a day per founder in live (sandbox founders are exempt). Live needs a plan or funded balance (402 plan_or_card_required).",
   network: "Live needs the network.read scope on the key that minted the token, and a cohort cap per day (network_limit_reached).",
-  intros: "Live intros email real connectors/investors and are billed (GET /billing/intro-charges). 5 open and 10 per 30 days per founder. Accept/decline happen by signed links, not your server.",
+  intros: "Live intros email real connectors/investors and are billed (GET /billing/intro-charges). 5 open and 10 per 30 days per founder in live (sandbox founders are exempt). Accept/decline happen by signed links, not your server.",
   pipeline: "Same in live.",
-  queries: "10 a minute and 200 a day per founder, 500 characters a question, in both modes.",
+  queries: "10 a minute and 200 a day per founder in live (sandbox founders are exempt); 500 characters a question.",
   rounds: "Live needs rounds.read/rounds.write on the key.",
   events: "Live needs events.read / events.full. Registrations for real people.",
   modules: "Same in live; modules and materials are visible to real founders.",
@@ -291,7 +291,7 @@ async function main(): Promise<void> {
   const rosterMember = `mem_test_${String(Date.now()).slice(-4)}`;
   await call({ area: "cohort", op: "PUT /cohorts/{id}/roster", path: { id: "current" },
     body: { founders: [{ member_id: rosterMember, program_email: `roster.${RUN}@sandbox.invalid`, first_name: "Check", last_name: "Roster", display_name: "Check Roster", company_name: "Check Co" }] },
-    expected: { status: [403], why: "Docs: test keys do not carry roster.write." }, note: "Synthetic member id and a sandbox.invalid email, so a reset still runs." });
+    expected: { status: [403], why: "A key without roster.write is refused." }, note: "Synthetic member id and a sandbox.invalid email, so a reset still runs." });
 
   const email = `check.${RUN}@sandbox.invalid`;
   const minted = await call({ area: "founders", op: "POST /founder-tokens",
@@ -526,8 +526,8 @@ async function main(): Promise<void> {
   }
 
   // Quickstart: "Roster founders are named by your member id", although the field is founder_ids.
-  const codes = await call({ area: "cohort", op: "POST /cohorts/{id}/codes:issue", path: { id: "current" }, body: { founder_ids: [rosterMember], delivery: "export_once" },
-    expected: { status: [403], why: "Docs: test keys do not carry codes.manage." }, note: "founder_ids takes the roster member id. The plain code is never printed." });
+  const codes = await call({ area: "cohort", op: "POST /cohorts/{id}/codes:issue", path: { id: "current" }, body: { founder_ids: [founderId || rosterMember], delivery: "export_once" },
+    expected: { status: [403], why: "A key without codes.manage is refused." }, note: "founder_ids takes the fdr_ id or the roster member id. The plain code is never printed." });
   const codeId = first(codes, (b) => b.data?.[0]?.id);
   await call({ area: "cohort", op: "POST /codes/{id}:revoke", path: { id: codeId || "cde_aaaaaaaaaaaaaaaaaaaaaaaaaa" }, ...(codeId ? {} : { expected: { status: [403, 404], why: "No code to revoke." } }) });
   await call({ area: "billing", op: "GET /billing/intro-charges", query: { limit: 5 } });
