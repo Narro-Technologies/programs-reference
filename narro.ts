@@ -29,7 +29,7 @@ export class NarroError extends Error {
   }
 }
 
-/** True when a route is not deployed yet: the front door answers a plain {"code":404,"message":...} or a problem 404 for an unknown path. */
+/** True for a 404: an unknown id, or a route this deployment does not have (the front door answers a plain {"code":404,"message":...}). */
 export function notDeployed(err: unknown): boolean {
   return err instanceof NarroError && err.status === 404;
 }
@@ -117,7 +117,7 @@ export async function call<T = any>(route: string, a: Args = {}, s: Spec = {}, o
     headers["Content-Type"] = "application/json";
   }
   // Every write takes an Idempotency-Key: one per call, reused by its retries, so a retry never applies twice.
-  if (body !== undefined || s.nb) headers["Idempotency-Key"] = o.idempotencyKey ?? randomUUID();
+  if (body !== undefined || s.nb || method === "DELETE") headers["Idempotency-Key"] = o.idempotencyKey ?? randomUUID();
   // Retry only what cannot apply twice: reads, keyed or self-deduplicating writes; and 429 (refused before it ran).
   const safe = method === "GET" || Boolean(headers["Idempotency-Key"] || s.retry);
   const root = s.pub ? "https://api.thenarro.com/public/standard/v1" : env(BASE_ENV);
@@ -233,7 +233,9 @@ export const listStatuses = founder("GET /me/statuses");
 export const listCustomerTargets = founder("GET /me/targets/customers", {q: ["limit","cursor"]});
 export const listFounderMeetings = founder("GET /meetings", {q: ["status","from","founder_id","limit"]});
 export const listModules = key("GET /modules", {q: ["cohort_id","limit","cursor"]});
-export const createModule = key("POST /modules");
+export const createModule = key("POST /modules"); // cohort_id optional: the key's cohort. A taken ordinal: 409 ordinal_taken, next_free_ordinal.
+export const createCohortModule = key("POST /cohorts/{id}/modules", {fx: {id: "current"}});
+export const deleteModule = key("DELETE /modules/{id}");
 export const listModuleDeliverables = founder("GET /modules/{id}/deliverables", {q: ["limit","cursor"]});
 export const submitDeliverable = founder("POST /modules/{id}/deliverables", {mp: 1});
 export const listModuleMaterials = key("GET /modules/{id}/materials", {q: ["limit","cursor"]});
@@ -257,6 +259,7 @@ export const listWebhookEvents = key("GET /webhook-events", {q: ["limit","cursor
 export const replayWebhookEvent = key("POST /webhook-events/{id}:replay", {nb: 1});
 export const listWebhooks = key("GET /webhooks", {q: ["limit","cursor"]});
 export const createWebhook = key("POST /webhooks");
+export const deleteWebhook = key("DELETE /webhooks/{id}");
 export const createWidgetToken = key("POST /widget-tokens");
 export const getOpenApi = key("GET /openapi.json", { anon: 1, pub: 1 }); // no credential: public path. /programs/v1/openapi.json needs the key.
 export const readMagicLink = key("GET /auth/magic/{token}", { anon: 1, pub: 1 });
@@ -268,12 +271,12 @@ export const getSandboxWorkspace = key("GET /sandbox/workspace");
 export const triggerSandboxEvent = key("POST /sandbox/events:trigger");
 export const advanceSandboxIntro = key("POST /sandbox/intros/{id}:advance");
 
-// ---- Company profile and requirements. Contract final, NOT DEPLOYED YET (404 until it ships). ----------------
+// ---- Company profile and requirements (live since 2026-11-13). ---------------------------------------------------
 // Matching, network, investor fit and intros read the founder's company profile. A gated call made while a required
 // field is missing answers 409 company_profile_incomplete (err.feature, err.missing, err.hint, err.fixCall).
 // A bad value answers 400 company_profile_invalid (err.errors[] with allowed values). Option fields (industry,
-// company_stage, legal_structure, company_size) take the slug or the label. Until deploy, treat notDeployed(err) as
-// "not available yet": PATCH /cohorts/{id}/founders/{founder_id} (updateFounderDetails) takes the same company block.
+// company_stage, legal_structure, company_size) take the slug or the label. PATCH /cohorts/{id}/founders/{founder_id}
+// (updateFounderDetails) takes the same company block under "company", with the same validation.
 /** CompanyProfileInput. Option fields take the slug or the label. Every field optional on PATCH; company_name required on PUT. */
 export type CompanyProfileInput = {
   company_name?: string; industry?: string; company_stage?: string; city?: string; province?: string; country?: string;

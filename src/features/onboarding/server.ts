@@ -1,17 +1,14 @@
 /**
  * Founder onboarding: connect -> company profile -> readiness. Copy with view.tsx and app/api/onboarding/route.ts.
  *
- * Deployed today:
- *   POST /founder-tokens                                     connect; answers founder_state, missing_fields (and company_requirements once deployed)
- *   PATCH /cohorts/{id}/founders/{founder_id}                company block (fallback until the company routes ship)
- *   GET /cohorts/{id}/founders/{founder_id}/matching         matching state, next_step, account and enrichment
- *
- * Company-profile contract: final, NOT DEPLOYED YET (404 today). Kept behind CompanyApi below:
+ *   POST /founder-tokens                                     connect; answers founder_state, missing_fields and company_requirements
  *   PUT /cohorts/{id}/founders/{founder_id}/company           send the profile (company_name required)
- *   GET /cohorts/{id}/founders/{founder_id}/requirements      per feature ready / degraded / blocked, missing, hint, fix
+ *   GET /cohorts/{id}/founders/{founder_id}/requirements      per feature ready / degraded / blocked, missing, recommended, warning, hint, fix
+ *   GET /cohorts/{id}/founders/{founder_id}/matching         matching state, next_step, account and enrichment
  *   409 company_profile_incomplete                           a gated feature names the missing fields and the fix call
- *   400 company_profile_invalid                              every bad field, with the allowed values
- * When a company route 404s this screen says "not available yet" and falls back to the deployed calls. It never crashes.
+ *   400 company_profile_invalid                              every bad field, with the allowed values (shown on the form)
+ * If the requirements route cannot answer (503 while the profile cannot be read, or 404 on an older deployment), the
+ * screen says so and shows a checklist derived from the founder token answer and the matching status. It never crashes.
  */
 import {
   NarroError as ApiError,
@@ -19,7 +16,6 @@ import {
   getFounderRequirements,
   notDeployed,
   replaceFounderCompany,
-  updateFounderDetails,
 } from "../../../narro";
 import { NarroError } from "@/lib/narro";
 import { asRecord, founderRecordId, live, liveToken, mintInfo } from "@/lib/portal";
@@ -41,26 +37,18 @@ export type FeatureCheck = {
   fix: { method: string; path: string; body_example?: Record<string, string> } | null;
 };
 
-// ---- CompanyApi: the only place that knows the company routes may not be deployed yet ----------------------
+// ---- Requirements with a graceful error state ------------------------------------------------------------------
 type Maybe<T> = { available: true; data: T } | { available: false; reason: string };
-const CompanyApi = {
-  async replace(founderId: string, company: Company): Promise<Maybe<Record<string, unknown>>> {
-    try {
-      return { available: true, data: asRecord(await replaceFounderCompany({ founder_id: founderId, ...company })) };
-    } catch (error) {
-      if (notDeployed(error)) return { available: false, reason: "PUT /cohorts/current/founders/{founder_id}/company is not available yet (404)." };
-      throw error;
+async function readRequirements(founderId: string): Promise<Maybe<Record<string, unknown>>> {
+  try {
+    return { available: true, data: asRecord(await getFounderRequirements({ founder_id: founderId })) };
+  } catch (error) {
+    if (error instanceof ApiError && (notDeployed(error) || error.status === 503)) {
+      return { available: false, reason: `The requirements route could not answer (${error.status} ${error.code}${error.requestId ? `, request ${error.requestId}` : ""}).` };
     }
-  },
-  async requirements(founderId: string): Promise<Maybe<Record<string, unknown>>> {
-    try {
-      return { available: true, data: asRecord(await getFounderRequirements({ founder_id: founderId })) };
-    } catch (error) {
-      if (notDeployed(error)) return { available: false, reason: "GET /cohorts/current/founders/{founder_id}/requirements is not available yet (404)." };
-      throw error;
-    }
-  },
-};
+    throw error;
+  }
+}
 
 const sent = globalThis as unknown as { __companySent?: Map<string, { at: string; fields: string[]; via: string; receipt: Record<string, unknown> }> };
 const sentMap = () => (sent.__companySent ??= new Map());
@@ -93,17 +81,10 @@ async function saveCompany(founder: Founder, input: Record<string, unknown>) {
   if (subs.length) company.sub_categories = subs;
   if (!company.company_name) throw new NarroError(400, "missing_field", "The company name is required.");
   const founderId = await founderRecordId(founder);
-  let via = "PUT /cohorts/current/founders/{founder_id}/company";
-  let pendingReason: string | null = null;
+  const via = "PUT /cohorts/current/founders/{founder_id}/company";
   let receipt: Record<string, unknown>;
   try {
-    const put = await CompanyApi.replace(founderId, company);
-    if (put.available) receipt = put.data;
-    else {
-      pendingReason = put.reason;
-      via = "PATCH /cohorts/current/founders/{founder_id}";
-      receipt = asRecord(await updateFounderDetails({ founder_id: founderId, company }));
-    }
+    receipt = asRecord(await replaceFounderCompany({ founder_id: founderId, ...company }));
   } catch (error) {
     // 400 company_profile_invalid (or any validation error with field errors): hand every bad field to the form.
     if (error instanceof ApiError && error.status === 400 && error.errors.length) {
@@ -112,14 +93,14 @@ async function saveCompany(founder: Founder, input: Record<string, unknown>) {
     return live(() => Promise.reject(error));
   }
   sentMap().set(founder.email, { at: new Date().toISOString(), fields: Object.keys(company), via, receipt });
-  return { ok: true, via, pending_endpoint: pendingReason, receipt, requirements: receipt.requirements ?? null };
+  return { ok: true, via, receipt, requirements: receipt.requirements ?? null };
 }
 
 async function readiness(founder: Founder) {
   requireLive();
   const founderId = await founderRecordId(founder);
   const info = mintInfo(founder.email);
-  const requirements = await live(() => CompanyApi.requirements(founderId));
+  const requirements = await live(() => readRequirements(founderId));
   const matching = asRecord(await live(() => getFounderMatchingStatus({ founder_id: founderId })));
   const company = sentMap().get(founder.email) ?? null;
   const features = requirements.available ? featureChecks(requirements.data) : [];
@@ -172,7 +153,7 @@ function checklist(
       state: reqMissing ? (reqMissing.length ? "todo" : held.length ? "waiting" : "done") : company ? "done" : "todo",
       detail: reqMissing
         ? reqMissing.length ? `Missing: ${reqMissing.join(", ")}. ${String(req?.hint ?? mintReq?.hint ?? "")}`.trim() : held.length ? `Held until the founder's Narro account exists: ${held.join(", ")}` : "Every required field is there."
-        : company ? `Sent: ${company.fields.join(", ")} (requirements route not available yet, so this only knows what this server sent).` : "Send the company step.",
+        : company ? `Sent: ${company.fields.join(", ")} (the requirements route did not answer, so this only knows what this server sent).` : "Send the company step.",
     },
     {
       id: "account",

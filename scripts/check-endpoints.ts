@@ -77,7 +77,7 @@ const LIVE: Record<string, string> = {
   billing: "Test keys are never billed: charges and usage stay empty in sandbox. Live shows real intro charges.",
   widgets: "Widgets are not open to partners yet (docs: Quickstart step 7).",
   public: "Same public routes in live; they answer generically on purpose so codes and emails cannot be probed.",
-  readiness: "Company-profile contract (not deployed on 2026-11-13): the sandbox blocks exactly like live. Gated calls answer 409 company_profile_incomplete until the required fields are sent; production keeps the code, missing fields, hint and fix. In live, match lists refuse only while the first page is empty.",
+  readiness: "The sandbox blocks exactly like live. Gated calls answer 409 company_profile_incomplete until the required fields are sent; production keeps the code, missing fields, hint and fix. In live, match lists refuse only while the first page is empty.",
 };
 
 // ---------- the OpenAPI document and a small schema checker -----------------------------------------------
@@ -173,6 +173,7 @@ type CallSpec = {
   note?: string;
 };
 
+let remints = 0;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const want = (area: string) => !ONLY || area.toLowerCase().includes(ONLY);
 
@@ -188,7 +189,7 @@ async function call(spec: CallSpec): Promise<Res | null> {
   let body: string | FormData | undefined;
   if (spec.form) body = spec.form;
   else if (spec.body !== undefined) { body = JSON.stringify({ schema_version: "standard.v1", ...spec.body }); headers["Content-Type"] = "application/json"; }
-  if (method !== "GET" && method !== "DELETE") headers["Idempotency-Key"] = randomUUID();
+  if (method !== "GET") headers["Idempotency-Key"] = randomUUID(); // every write, DELETE included
   const started = Date.now();
   let res: Res;
   try {
@@ -298,14 +299,31 @@ async function main(): Promise<void> {
       profile: { display_name: "Check Founder", company_name: "Check Robotics", role: "ceo", stage: "seed", sector: ["Robotics"], website: "https://example.com", location: "Toronto, Canada" },
       company: { company_name: "Check Robotics", industry: "technology", company_stage: "seed", target_market: "Mid-size retailers in North America", city: "Toronto", country: "Canada", summary: "Warehouse picking robots for mid-size retailers.", website: "https://example.com" } },
     note: "Creates a founder in the key's sandbox workspace (enroll mode)." });
-  const token = first(minted, (b) => b.token);
+  let token = first(minted, (b) => b.token);
+  // Founder tokens last 15 minutes. A full run takes longer, so re-mint (silently, not a table row) once refresh_after passes.
+  let refreshAt = Date.parse(minted?.body?.refresh_after ?? "") || Date.now() + 5 * 60_000;
+  let mintedAt = Date.now();
+  let expiresAt = String(minted?.body?.expires_at ?? "");
+  const fresh = async (force = false): Promise<string> => {
+    if (!token || (!force && Date.now() < refreshAt)) return token;
+    const r = await fetch(`${BASE}/founder-tokens`, { method: "POST", headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json", Accept: "application/json", "Idempotency-Key": randomUUID() },
+      body: JSON.stringify({ schema_version: "standard.v1", program_email: email, consent: { accepted: true, text_version: CONSENT_VERSION } }) });
+    const b = await r.json().catch(() => ({}));
+    if (r.ok && b.token) { token = b.token; refreshAt = Date.parse(b.refresh_after ?? "") || Date.now() + 5 * 60_000; mintedAt = Date.now(); expiresAt = String(b.expires_at ?? ""); remints += 1; }
+    return token;
+  };
   const founderId = first(minted, (b) => b.founder_id);
   if (minted && minted.status < 300) {
     const mf = minted.body.missing_fields ?? [];
     rows[rows.length - 1].note += ` founder_state=${minted.body.founder_state}; missing_fields=[${mf.join(", ")}]; dropped_fields=[${(minted.body.dropped_fields ?? []).join(", ")}]`;
   }
   await call({ area: "founders", op: "POST /founder-tokens", body: { program_email: email, consent: { accepted: true, text_version: CONSENT_VERSION } }, note: "Second mint for the same founder: expect founder_state=known." })
-    .then((r) => { if (r && r.status < 300) rows[rows.length - 1].note += ` -> founder_state=${r.body.founder_state}`; });
+    .then((r) => {
+      if (!r || r.status >= 300) return;
+      rows[rows.length - 1].note += ` -> founder_state=${r.body.founder_state}; rotation_overlap_seconds=${r.body.rotation_overlap_seconds}`;
+      // A new mint rotates: the previous token stops working rotation_overlap_seconds (120 s) later. Always use the newest.
+      token = r.body.token; refreshAt = Date.parse(r.body.refresh_after ?? "") || Date.now() + 5 * 60_000; mintedAt = Date.now(); expiresAt = String(r.body.expires_at ?? "");
+    });
   await call({ area: "founders", op: "POST /founder-tokens", body: { member_id: "mem_test_0001" },
     expected: { status: [400, 422], why: "No program_email: refused." }, note: "Error quality probe: member id only." });
   await call({ area: "founders", op: "POST /founder-tokens", body: { program_email: `noconsent.${RUN}@sandbox.invalid` },
@@ -321,7 +339,18 @@ async function main(): Promise<void> {
   if (!token) {
     console.error("No founder token: founder steps are BLOCKED.");
   }
-  const F = (spec: Omit<CallSpec, "token">) => (token ? call({ ...spec, token }) : (blocked(spec.area, spec.op, "no founder token", "founder token"), Promise.resolve(null)));
+  // A 401 on a founder call: re-mint once and retry, as an integration should. The note keeps the first answer and the token's age.
+  const F = async (spec: Omit<CallSpec, "token">): Promise<Res | null> => {
+    if (!token) { blocked(spec.area, spec.op, "no founder token", "founder token"); return null; }
+    const r = await call({ ...spec, token: await fresh() });
+    if (r?.status !== 401) return r;
+    const age = Math.round((Date.now() - mintedAt) / 1000);
+    rows.pop();
+    const again = await call({ ...spec, token: await fresh(true) });
+    const row = rows[rows.length - 1];
+    if (row) row.note = `${row.note ? `${row.note} ` : ""}First try 401 with a ${age}s-old token (expires_at ${expiresAt}); re-minted and retried: ${again?.status ?? "-"}.`;
+    return again;
+  };
 
   // 4. Matching status: what the founder must provide first
   await F({ area: "matching", op: "GET /me/matches/status" }).then((r) => {
@@ -407,7 +436,7 @@ async function main(): Promise<void> {
   // Queries
   const acct = rows.slice(account - 1, account)[0];
   void acct;
-  const me = token ? await fetchJson("GET", "/me/account", token) : null;
+  const me = token ? await fetchJson("GET", "/me/account", await fresh()) : null;
   const accRef = String(me?.id ?? me?.account_ref ?? me?.account?.id ?? "");
   if (/^acc_/.test(accRef)) {
     const q = await F({ area: "queries", op: "POST /founders/{ref}/query", path: { ref: accRef }, body: { text: "Which investors on my list invest in seed robotics?" } });
@@ -435,31 +464,40 @@ async function main(): Promise<void> {
     await F({ area: "rounds", op: "POST /rounds/{id}/end", path: { id: roundId }, body: { reason: "stopped" }, headers: v2 ? { "If-Match": v2 } : {}, note: "reason: filled, paused or stopped" });
   } else for (const op of ["PATCH /rounds/{id}", "POST /rounds/{id}/end"]) blocked("rounds", op, "no round was started");
 
-  const ev = await call({ area: "events", op: "POST /events", body: { title: `Check event ${RUN}`, starts_at: new Date(Date.now() + 14 * 864e5).toISOString(), capacity: 10 } });
-  const eventId = first(ev, (b) => b.id);
-  await F({ area: "events", op: "GET /events", query: { limit: 5 } });
-  if (eventId) {
-    await call({ area: "events", op: "PATCH /events/{id}", path: { id: eventId }, body: { title: `Check event ${RUN} (renamed)` } });
-    await F({ area: "events", op: "GET /events/{id}", path: { id: eventId } });
-    const reg = await F({ area: "events", op: "POST /events/{id}/registrations", path: { id: eventId } });
-    const rid = first(reg, (b) => b.id);
-    if (rid) await F({ area: "events", op: "DELETE /events/{id}/registrations/{rid}", path: { id: eventId, rid } });
-    else blocked("events", "DELETE /events/{id}/registrations/{rid}", "no registration");
-  } else for (const op of ["PATCH /events/{id}", "GET /events/{id}", "POST /events/{id}/registrations", "DELETE /events/{id}/registrations/{rid}"]) blocked("events", op, "no event was created");
+  // Events are closed by design (product_unavailable, like Widgets and Companies). Each route still answers, so call each one.
+  const closed = { status: [403], why: "Events are closed by design: 403 product_unavailable." };
+  const ev = await call({ area: "events", op: "POST /events", body: { title: `Check event ${RUN}`, starts_at: new Date(Date.now() + 14 * 864e5).toISOString(), capacity: 10 }, expected: closed });
+  const eventId = first(ev, (b) => b.id) || "evt_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+  await F({ area: "events", op: "GET /events", query: { limit: 5 }, expected: closed });
+  await call({ area: "events", op: "PATCH /events/{id}", path: { id: eventId }, body: { title: `Check event ${RUN} (renamed)` }, expected: closed });
+  await F({ area: "events", op: "GET /events/{id}", path: { id: eventId }, expected: closed });
+  await F({ area: "events", op: "POST /events/{id}/registrations", path: { id: eventId }, expected: closed });
+  await F({ area: "events", op: "DELETE /events/{id}/registrations/{rid}", path: { id: eventId, rid: "reg_aaaaaaaaaaaaaaaaaaaaaaaaaa" }, expected: closed });
 
   for (const op of ["GET /deep-dives", "GET /pitches", "GET /screenings", "GET /meetings"]) await F({ area: "records", op, query: { limit: 5 } });
 
+  // Modules: create (no cohort_id needed), use, then DELETE, so nothing piles up. ordinal is 1..99; a taken one answers
+  // 409 ordinal_taken with next_free_ordinal, which the harness then uses.
   const mods = await call({ area: "modules", op: "GET /modules", query: { limit: 100 } });
-  const modList: Json[] = mods?.body?.data ?? [];
-  const mine = modList.find((m) => String(m.title ?? "").startsWith("Check module"));
-  let moduleId = mine?.id ?? modList[0]?.id ?? "";
-  // ordinal is 1..99 and there is no delete: create one module once, then reuse it on every later run.
-  const used = new Set(modList.map((m) => m.ordinal));
-  const free = Array.from({ length: 99 }, (_x, i) => 99 - i).find((n) => !used.has(n));
-  const newMod = mine ? (blocked("modules", "POST /modules", `reusing "${mine.title}" (no delete; ordinal is 1..99, so each create uses one up for good)`, "partner key"), null)
-    : await call({ area: "modules", op: "POST /modules", body: { cohort_id: cohortId, title: `Check module ${RUN}`, ordinal: free ?? 99, opens_at: new Date().toISOString(), due_at: new Date(Date.now() + 30 * 864e5).toISOString(), summary: "Made by check-endpoints." },
-    note: "Needs cohort_id (from ping), although the docs say no id goes in a body. A reused ordinal answers a bare 409 conflict." });
-  moduleId = first(newMod, (b) => b.id) || moduleId;
+  const used = new Set((mods?.body?.data ?? []).map((m: Json) => m.ordinal));
+  const pick = Array.from({ length: 99 }, (_x, k) => 99 - k).find((n) => !used.has(n)) ?? 99;
+  const moduleBody = (title: string, ordinal: number) => ({ title, ordinal, opens_at: new Date().toISOString(), due_at: new Date(Date.now() + 30 * 864e5).toISOString(), summary: "Made by check-endpoints; deleted at the end." });
+  const created: string[] = [];
+  const taken = [...used][0];
+  if (typeof taken === "number") {
+    const r = await call({ area: "modules", op: "POST /modules", body: moduleBody(`Check module ${RUN} (taken)`, taken), expected: { status: [409], why: "A taken ordinal: 409 ordinal_taken." } });
+    if (r?.status === 409) rows[rows.length - 1].note += ` code=${r.body?.code}; next_free_ordinal=${r.body?.next_free_ordinal ?? "absent"}`;
+    if (r && r.status < 300 && r.body?.id) created.push(r.body.id);
+  }
+  const m1 = await call({ area: "modules", op: "POST /modules", body: moduleBody(`Check module ${RUN}`, pick), note: "No cohort_id: the key's cohort." });
+  let moduleId = first(m1, (b) => b.id);
+  if (moduleId) created.push(moduleId);
+  used.add(pick);
+  const pick2 = Array.from({ length: 99 }, (_x, k) => 99 - k).find((n) => !used.has(n)) ?? 98;
+  const m2 = await call({ area: "modules", op: "POST /cohorts/{id}/modules", path: { id: "current" }, body: moduleBody(`Check module ${RUN} B`, pick2) });
+  const m2id = first(m2, (b) => b.id);
+  if (m2id) created.push(m2id);
+  moduleId = moduleId || m2id;
   if (moduleId) {
     await call({ area: "modules", op: "GET /modules/{id}/materials", path: { id: moduleId } });
     await call({ area: "modules", op: "POST /modules/{id}/materials", path: { id: moduleId }, body: { module_id: moduleId, title: "Check reading", kind: "link", source_url: "https://example.com/reading" } });
@@ -473,6 +511,8 @@ async function main(): Promise<void> {
     else blocked("deliverables", "GET /deliverables/{id}", "no deliverable was submitted");
   } else for (const op of ["GET /modules/{id}/materials", "POST /modules/{id}/materials", "GET /modules/{id}/deliverables", "POST /modules/{id}/deliverables", "GET /deliverables/{id}"]) blocked("modules", op, "no module");
   await call({ area: "deliverables", op: "GET /cohorts/{id}/deliverables", path: { id: "current" }, query: { limit: 5 } });
+  for (const id of created) await call({ area: "modules", op: "DELETE /modules/{id}", path: { id }, note: "cleanup" });
+  if (!created.length) blocked("modules", "DELETE /modules/{id}", "no module was created");
 
   if (founderId) {
     const ik = await call({ area: "intake", op: "POST /intake", body: { founder_id: founderId, type: "metric", name: "mrr", value: 12000, currency: "USD", period: "2026-10" } });
@@ -493,20 +533,22 @@ async function main(): Promise<void> {
   await call({ area: "billing", op: "GET /billing/intro-charges", query: { limit: 5 } });
   await call({ area: "billing", op: "GET /cohorts/{id}/usage", path: { id: "current" }, query: { limit: 5 } });
   await call({ area: "widgets", op: "POST /widget-tokens", body: { widget: "my_cohort", origin: "https://example.com", founder_id: founderId || undefined },
-    expected: { status: [403, 422], why: "Docs: widgets are not open to partners yet." } });
+    expected: { status: [403], why: "Widgets are closed by design: 403 product_unavailable." } });
 
   // 8. Webhooks and test events
-  const hooks = await call({ area: "webhooks", op: "GET /webhooks" });
-  const exists = (hooks?.body?.data ?? []).some((h: Json) => h.url === WEBHOOK_URL);
-  if (!exists) await call({ area: "webhooks", op: "POST /webhooks", body: { url: WEBHOOK_URL, events: ["intro.status_changed", "matches.published"] },
-    note: "The API has no delete: this endpoint stays (pending_verification unless your receiver echoes the challenge)." });
-  else blocked("webhooks", "POST /webhooks", `an endpoint for ${WEBHOOK_URL} already exists (no delete in the API, so it is reused)`, "partner key");
+  // Create, then DELETE at the end of this block, so endpoints never pile up.
+  await call({ area: "webhooks", op: "GET /webhooks" });
+  const hook = await call({ area: "webhooks", op: "POST /webhooks", body: { url: WEBHOOK_URL, events: ["intro.status_changed", "matches.published"] },
+    note: "pending_verification unless your receiver echoes the challenge. Deleted below." });
+  const hookId = first(hook, (b) => b.id);
   await call({ area: "webhooks", op: "POST /webhooks", body: { url: "http://localhost/hook", events: ["intro.status_changed"] }, expected: { status: [400, 422], why: "http and a private host are refused." }, note: "Error quality probe." });
   await call({ area: "webhooks", op: "POST /sandbox/events:trigger", body: { type: "intro.status_changed", ...(founderId ? { founder_id: founderId } : {}) } });
   const evs = await call({ area: "webhooks", op: "GET /webhook-events", query: { limit: 5 } });
   const evtId = first(evs, (b) => b.data?.[0]?.id);
   if (evtId) await call({ area: "webhooks", op: "POST /webhook-events/{id}:replay", path: { id: evtId }, expect: [200, 202, 409] });
   else blocked("webhooks", "POST /webhook-events/{id}:replay", "no webhook event to replay");
+  if (hookId) await call({ area: "webhooks", op: "DELETE /webhooks/{id}", path: { id: hookId }, note: "cleanup" });
+  else blocked("webhooks", "DELETE /webhooks/{id}", "no endpoint was created");
 
   // 9. Public routes, no credential (fake values: they must answer generically)
   await call({ area: "public", op: "POST /auth/redeem", anon: true, body: { code: "NOT-A-CODE", program_email: "nobody@sandbox.invalid", privacy_accepted: true }, expect: [200, 202, 400, 422], note: "Docs: the same answer whether or not the details match." });
@@ -608,7 +650,8 @@ function coverage(): string[] {
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+// The report is public: ids of this run's founders, cohort, key and requests are shortened.
+const cell = (s: string) => s.replace(/\b(fdr|coh|acc|req|mod|whk|int|rnd|mtc|tgt|qry|evt)_[a-z2-7]{20,}/g, "$1_…").replace(/\bkey_(test|live)_[A-Z0-9-]+/g, "key_$1_…").replace(/\|/g, "\\|").replace(/\n/g, " ");
 
 function print(): void {
   const counts: Record<string, number> = {};
@@ -618,7 +661,7 @@ function print(): void {
   for (const r of rows) {
     console.log(`${r.verdict.padEnd(9)}${String(r.status ?? "-").padEnd(7)}${clip(r.op, 57).padEnd(58)}${clip(r.code || "-", 25).padEnd(26)}${clip(r.schema !== "ok" && r.schema !== "-" ? r.schema : r.note, 90)}`);
   }
-  console.log(`\n${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join("  ")}  (${rows.length} calls)`);
+  console.log(`\n${Object.entries(counts).map(([k, v]) => `${k} ${v}`).join("  ")}  (${rows.length} calls; founder token re-minted ${remints} time(s))`);
   const missing = coverage();
   if (missing.length && !ONLY) console.log(`Not exercised: ${missing.join(", ")}`);
   console.log(`Report: ${REPORT}`);

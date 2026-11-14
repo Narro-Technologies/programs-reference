@@ -14,13 +14,13 @@ Everything you need to integrate the [Narro Programs API](https://thenarro.com/d
 | OpenAPI | `https://api.thenarro.com/public/standard/v1/openapi.json` (no credential), or `/programs/v1/openapi.json` with your key |
 | Docs | [Getting started](https://thenarro.com/docs/api/programs/quickstart), [Endpoints](https://thenarro.com/docs/api/programs/endpoints), [Errors](https://thenarro.com/docs/api/programs/errors), [Webhooks](https://thenarro.com/docs/api/programs/webhooks), [Rate limits](https://thenarro.com/docs/api/programs/rate-limits), [Go live](https://thenarro.com/docs/api/programs/go-live) |
 
-## Status at a glance (sandbox, 2026-11-13)
+## Status at a glance (sandbox on production, 2026-11-14)
 
-`npm run check` called all 81 operations in the OpenAPI against production with a sandbox key. Every one answered as documented. The full table, and every gap we found, is in [`docs/endpoint-report.md`](docs/endpoint-report.md).
+`npm run check` calls every operation in the OpenAPI against production with a sandbox key. The full table, and every gap we found, is in [`docs/endpoint-report.md`](docs/endpoint-report.md).
 
-| Works today | Not deployed yet | Watch out |
+| Works today | Closed by design | Watch out |
 | --- | --- | --- |
-| Founder tokens, matching status, investor and customer directories, all 7 investor research reads, matches, network (7 questions), intros, pipeline, questions, rounds, events, records, modules, deliverables, intake, roster, codes, webhooks and sandbox controls | The company-profile contract (final, 404 until deployed): `GET/PUT/PATCH /cohorts/{id}/founders/{founder_id}/company`, `GET …/requirements`, `GET /cohorts/{id}/requirements`, `GET/PATCH /me/company`, `GET /me/requirements`, and the codes `company_profile_incomplete` (409) and `company_profile_invalid` (400) | 14 working routes are only in the OpenAPI, not on the docs site. Validation errors are generic today (the contract makes them detailed). Until the contract deploys, sandbox matching is instant whatever the founder provided |
+| Founder tokens, the company profile and requirements (live since 2026-11-13), matching status, investor and customer directories, all 7 investor research reads, matches, network (7 questions), intros, pipeline, questions, rounds, records, modules (create and delete), deliverables, intake, roster, codes, webhooks (create and delete) and sandbox controls | Events and widget tokens answer `403 product_unavailable` (Events, Widgets and Companies are closed) | Founder tokens last 15 minutes: re-mint after `refresh_after`. 14+ working routes are only in the OpenAPI, not on the docs site. Gated features answer `409 company_profile_incomplete` until the company profile is complete, in sandbox and live |
 
 ## Integrate in your own project
 
@@ -50,10 +50,11 @@ These steps assume a server you control: Node 18+ for the client, Node 22.18+ fo
    ```
 
 5. **Connect a founder** when they sign in on your platform: `createFounderToken({ program_email, consent | terms_evidence, profile?, company? })`.
-   - Cache the token on your server until `refresh_after`. It lasts 15 minutes, and at most 8 can be live per founder.
+   - **Tokens last 15 minutes: re-mint.** Cache the token on your server and mint the next one once `refresh_after` passes (5 minutes before `expires_at`). On a 401 with a founder token, re-mint once and retry.
+   - **Minting again rotates the token.** The answer carries `rotation_overlap_seconds` (120). The previous token for that founder stops working that many seconds after the new mint, long before its own `expires_at`. Keep one cache entry per founder and always use the newest token. Never hold two tokens for one founder in different places. The docs' "8 live per founder" is a cap, not a guarantee that older tokens keep working.
    - Never send it to the browser. Your backend proxies the founder's reads.
 
-6. **Send the company profile** with `replaceFounderCompany({ founder_id, company_name, industry, company_stage, city, country, ... })`. You can also send a `company` block on the first `createFounderToken`. Until the company routes deploy, use `updateFounderDetails({ founder_id, company: {...} })`; see [Founder lifecycle](#founder-lifecycle).
+6. **Send the company profile** with `replaceFounderCompany({ founder_id, company_name, industry, company_stage, city, country, ... })`. You can also send a `company` block on the first `createFounderToken`; see [Founder lifecycle](#founder-lifecycle).
 
 7. **Check readiness** with `getFounderRequirements({ founder_id })` until `ready` is true, then `getFounderMatchingStatus({ founder_id })` until `state` is `ready`. Better: subscribe to the `matches.published` webhook.
 
@@ -94,7 +95,7 @@ Older names (`NARRO_PROGRAMS_KEY`, `NARRO_PROGRAMS_API_BASE`, `PORTAL_DATA`) are
 | Data | Synthetic founders, investors, matches and intros. Nobody is contacted | Real founders, investors and introductions |
 | Base URL and paths | Same | Same |
 | Founders you connect | Kept in the key's sandbox workspace and erased 7 days after the key's last call (`GET /sandbox/workspace`) | Added to your live roster with a Narro account |
-| Matching | Instant once the company profile is complete. Without it, gated calls answer `409 company_profile_incomplete`, exactly like live (once the contract deploys; until then the sandbox reads ready regardless) | queued → enriching → curating → ready. Can take hours (LinkedIn research about 2 h), and can wait for the founder to verify their email or opt in |
+| Matching | Instant once the company profile is complete. Without it, gated calls answer `409 company_profile_incomplete`, exactly like live | queued → enriching → curating → ready. Can take hours (LinkedIn research about 2 h), and can wait for the founder to verify their email or opt in |
 | Billing | Never billed | Needs a plan or funded balance, otherwise `402 plan_or_card_required` with `next_step`. Intros are billed |
 | Rate limits | No `RateLimit-*` headers on API calls, and the Hub treats the sandbox as unlimited (the docs still list fixed test limits). Per-route caps still apply | Your tier (`X-Narro-Tier`, `RateLimit-*` headers). See [Rate limits](#rate-limits) |
 | Errors | Mixed: some specific codes (`email_mismatch`, `founder_token_required`, `intro_duplicate_open`), validation errors generic | Generic by design. Only founder-actionable codes stay specific. The Hub's Founder access page has the real reason for founder-token refusals |
@@ -111,14 +112,16 @@ Older names (`NARRO_PROGRAMS_KEY`, `NARRO_PROGRAMS_API_BASE`, `PORTAL_DATA`) are
 2. company profile   PUT   /cohorts/current/founders/{founder_id}/company   replaceFounderCompany   (company_name required)
                      PATCH /cohorts/current/founders/{founder_id}/company   updateFounderCompany    (any subset)
                      PATCH /me/company                                       updateMyCompany         (founder token)
-                     fallback until deployed: PATCH /cohorts/current/founders/{founder_id} { company: {...} }
+                     also: PATCH /cohorts/current/founders/{founder_id} { company: {...} }   (same validation)
 3. readiness         GET /cohorts/current/founders/{founder_id}/requirements   per feature ready | degraded | blocked
                      GET /me/requirements (founder token),  GET /cohorts/current/requirements (whole cohort)
                      then GET /cohorts/current/founders/{founder_id}/matching until state = ready
 4. features          matches, investor and customer lists, fit, network, intros: with the founder token
 ```
 
-The company-profile routes and codes are a **final contract that is not deployed yet**: they answer 404 today. `narro.ts` has a function for each one. The example app tries them first, says "not available yet" on a 404, and falls back to the deployed calls.
+The company-profile routes and codes are live in sandbox and production since 2026-11-13, and `narro.ts` has a function for each one.
+
+If the requirements route cannot answer, the example app says so and shows a derived checklist. That can be a 503 while a profile cannot be read, or a 404 on an older deployment.
 
 ### What a founder or company must provide
 
@@ -184,7 +187,7 @@ The example app's **Onboarding** tab (`src/features/onboarding`) is this flow:
 
 - connect;
 - a company form with option dropdowns and per-field errors;
-- a per-feature readiness table, with a derived checklist when the requirements route is not available yet.
+- a per-feature readiness table, with warnings on top, and a derived checklist if the requirements route cannot answer.
 
 ## Errors: codes and hints
 
@@ -203,7 +206,8 @@ Every error is `application/problem+json`:
 | 401 | `unauthorized` | Wrong or expired key or founder token. Re-mint the founder token once |
 | 402 | `payment_required` | Live only. Follow `next_step` (`choose_plan`, `add_card`) |
 | 403 | `request_not_permitted` | Scope, IP or origin, key status, or a partner key on a founder route (`founder_token_required`), or `sandbox_only` |
-| 404 | `not_found` | Wrong id, or not yours. A plain `{"code":404,"message":...}` means the route does not exist (yet): treat it as "not available", see `notDeployed()` |
+| 403 | `product_unavailable` | The product is closed for now (Events, Widgets, Companies). Hide the feature; do not retry |
+| 404 | `not_found` | Wrong id, or not yours. A plain `{"code":404,"message":...}` means the route does not exist on this deployment (`notDeployed()`) |
 | 409 | `conflict` | `company_profile_incomplete`: the call needs company fields; send `missing` with the `fix` call (`PATCH …/company`), then retry. Also `intro_duplicate_open`, `version_conflict` (send the `version` you read as `If-Match`) and `idempotency_conflict` |
 | 429 | `rate_limited` | Wait `Retry-After`, then retry with the same `Idempotency-Key` |
 | 5xx | `server_error` / `service_unavailable` | Back off with jitter. Quote `request_id` to Narro |
@@ -214,7 +218,7 @@ Show the user `message` and `fix`, and log `request_id`. Codes that stay specifi
 - `action_confirmation_required`, `link_confirmation_required`, `signin_confirmation_required`
 - `refused_out_of_scope`
 
-`company_profile_incomplete` and `company_profile_invalid` also keep their code and guidance in production, once deployed.
+`company_profile_incomplete` and `company_profile_invalid` also keep their code and guidance in production. So do request-validation codes (`missing_field`, `malformed_field`, `invalid_enum`, with `field` and `detail`), `consent_required` and `product_unavailable`.
 
 ## Webhooks
 
@@ -233,7 +237,7 @@ Show the user `message` and `fix`, and log `request_id`. Codes that stay specifi
   - `triggerSandboxEvent({ type: "intro.status_changed" })` sends a synthetic event to your sandbox endpoints.
   - `listWebhookEvents` and `replayWebhookEvent({ id })` let you inspect and resend events.
   - `advanceSandboxIntro({ id, to })` moves an intro so you get a real status-change event.
-- There is no delete for endpoints in the API. Remove them in the Hub.
+- Remove an endpoint with `deleteWebhook({ id })` (`DELETE /webhooks/{id}`). Like every write, it needs an `Idempotency-Key`; `narro.ts` sends one.
 
 ## Rate limits
 
@@ -296,7 +300,8 @@ It is safe for anyone to run with their own test key:
 - It exits unless the key starts with `narro_pk_test_`.
 - It never prints a key or token.
 - Founders it creates use `@sandbox.invalid` emails and are erased with the workspace.
-- It reuses its webhook endpoint and module rather than piling them up, because the API has no delete for either.
+- It creates its webhook endpoint and modules, then deletes them (`DELETE /webhooks/{id}`, `DELETE /modules/{id}`), so nothing piles up.
+- It re-mints the founder token once `refresh_after` passes, always uses the newest token after a mint (older ones die `rotation_overlap_seconds` later), and on a 401 re-mints once and retries, noting the first answer.
 - It does not run `POST /sandbox:reset` unless you set `CHECK_RESET=1`.
 
 Options:

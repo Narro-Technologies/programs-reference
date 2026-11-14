@@ -17,7 +17,7 @@ type Connected = {
   mint: { founder_state: string; missing_fields: string[]; dropped_fields: string[]; account_state: string; company_requirements: { ready: boolean; missing: string[]; blocked: string[]; hint: string } | null } | null;
 };
 type FieldError = { code: string; field: string; problem?: string; allowed?: string[] };
-type Saved = { ok: boolean; via?: string; pending_endpoint?: string | null; message?: string; errors?: FieldError[] };
+type Saved = { ok: boolean; via?: string; message?: string; errors?: FieldError[] };
 
 // Option lists from the company-profile contract. The API takes the slug or the label.
 const INDUSTRY = ["technology", "professional_services", "healthcare", "biotech_life_sciences", "fintech", "education", "consumer", "retail", "manufacturing", "industrial_logistics", "energy", "climate_sustainability", "media", "telecommunications", "real_estate", "construction", "transportation_mobility", "food_beverage", "hospitality_travel", "agriculture", "government_public_sector", "nonprofit_social_enterprise", "legal_services", "other"];
@@ -74,7 +74,7 @@ export function OnboardingView({ email, company }: { email: string; company: str
       title="Connect a founder, send the company, check readiness"
       lede={`The order every integration follows for ${email}: connect (founder token), company profile, then readiness. Matches, investor fit, network and intros only have something to say once readiness is green.`}
       files={["src/features/onboarding/server.ts", "src/features/onboarding/view.tsx", "src/app/api/onboarding/route.ts"]}
-      endpoints={["POST /founder-tokens", "PUT /cohorts/current/founders/{founder_id}/company (not deployed yet)", "GET /cohorts/current/founders/{founder_id}/requirements (not deployed yet)", "PATCH /cohorts/current/founders/{founder_id} (fallback)", "GET /cohorts/current/founders/{founder_id}/matching"]}
+      endpoints={["POST /founder-tokens", "PUT /cohorts/current/founders/{founder_id}/company", "GET /cohorts/current/founders/{founder_id}/requirements", "GET /cohorts/current/founders/{founder_id}/matching"]}
     >
       {(report, fail) => (
         <Split
@@ -146,9 +146,7 @@ export function OnboardingView({ email, company }: { email: string; company: str
                   {saved && !saved.ok ? (
                     <p className="error">{saved.message} Nothing was saved. Fix the fields marked above (company_profile_invalid lists every bad field at once).</p>
                   ) : saved ? (
-                    <p className={saved.pending_endpoint ? "quiet" : "ok"}>
-                      Saved with {saved.via}.{saved.pending_endpoint ? ` The company-profile endpoint is not available yet, so the deployed PATCH was used. (${saved.pending_endpoint})` : ""}
-                    </p>
+                    <p className="ok">Saved with {saved.via}.</p>
                   ) : null}
                   <div className="actions">
                     <button className="primary" type="button" disabled={Boolean(pending) || !values.company_name?.trim()} onClick={() => run<Saved>("company", { ...values, sub_categories: subs }, (d) => { setSaved(d); if (d.ok) setStep(3); }, report, fail)}>
@@ -186,7 +184,7 @@ export function OnboardingView({ email, company }: { email: string; company: str
                           </tbody>
                         </table>
                       ) : (
-                        <p className="quiet"><strong>Requirements endpoint: not available yet.</strong> {ready.requirements.reason} The checklist below is derived from the founder token answer and the matching status.</p>
+                        <p className="quiet"><strong>Requirements could not be read right now.</strong> {ready.requirements.reason} The checklist below is derived from the founder token answer and the matching status; check again in a moment.</p>
                       )}
                       <ul className="checklist">
                         {ready.checklist.map((item) => (
@@ -196,7 +194,7 @@ export function OnboardingView({ email, company }: { email: string; company: str
                           </li>
                         ))}
                       </ul>
-                      {ready.matching.synthetic ? <p className="quiet">Sandbox: matches are synthetic and instant once the company profile is complete. Until the company routes are deployed the sandbox still reads ready without it; live founders also go through queued, enriching and curating.</p> : null}
+                      {ready.matching.synthetic ? <p className="quiet">Sandbox: gated exactly like live, then synthetic matches arrive at once when the profile is complete. Live founders also go through queued, enriching and curating.</p> : null}
                     </>
                   ) : <p className="quiet">Check readiness to load the checklist.</p>}
                   <div className="actions">
