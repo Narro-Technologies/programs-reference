@@ -4,6 +4,7 @@ import {
 } from "../../../narro";
 import { withFounderToken } from "@/lib/founder-token";
 import type { Seat } from "@/lib/types";
+import { forgetSecret, rememberSecret, withoutSecret } from "./secrets";
 import { clearMark, FEED_LABELS, stored, type Feed } from "./store";
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
@@ -42,15 +43,19 @@ async function refreshFeed(seat: Seat, feed: Feed) {
 export async function runWebhooks(seat: Seat, action: string, input: Record<string, unknown>) {
   switch (action) {
     case "list":
-      return listWebhooks({ limit: 20, ...cursorOf(input) });
+      return withoutSecret(await listWebhooks({ limit: 20, ...cursorOf(input) }));
     case "create": {
       const events = Array.isArray(input.events) ? input.events.map(String) : [];
-      return createWebhook({ url: text(input.url), events });
+      const made = (await createWebhook({ url: text(input.url), events })) as { id?: string; secret?: string };
+      // The signing secret is shown once by the API. It stays on the server (secrets.ts) and never reaches the browser.
+      rememberSecret(String(made.id ?? ""), String(made.secret ?? ""));
+      return { ...withoutSecret(made), secret_held_by_server: Boolean(made.secret) };
     }
     case "delete":
+      forgetSecret(text(input.id));
       return deleteWebhook({ id: text(input.id) });
     case "events":
-      return listWebhookEvents({ limit: 20, ...cursorOf(input) });
+      return withoutSecret(await listWebhookEvents({ limit: 20, ...cursorOf(input) }));
     case "replay":
       return replayWebhookEvent({ id: text(input.id) });
     case "trigger":

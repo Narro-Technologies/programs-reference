@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { FeatureFrame, postFeature, Split } from "../feature-frame";
 import { EVENT_TYPES, eventLabel, FEED_LABELS, type Feed, type StoredEvent } from "./store";
 
-type Endpoint = { id: string; url: string; events: string[]; status: string; created_at: string; secret?: string };
+type Endpoint = { id: string; url: string; events: string[]; status: string; created_at: string; secret_held_by_server?: boolean };
 type LoggedEvent = { id: string; type: string; occurred_at: string; delivery_state?: string; attempts?: number; founder_ref?: string };
 type Received = { events: StoredEvent[]; marks: Record<string, { count: number; last_event_id: string; at: string }> };
 type Report = (data: unknown) => void;
@@ -27,7 +27,7 @@ function Console({ report: reportNow, fail: failNow }: { report: Report; fail: F
   const [endpoints, setEndpoints] = useState<Endpoint[]>([]);
   const [log, setLog] = useState<LoggedEvent[]>([]);
   const [received, setReceived] = useState<Received>({ events: [], marks: {} });
-  const [secret, setSecret] = useState("");
+  const [held, setHeld] = useState(false);
   const [auto, setAuto] = useState(true);
   const [triggerType, setTriggerType] = useState("opportunity.offered");
   const [triggerFounder, setTriggerFounder] = useState("");
@@ -96,10 +96,10 @@ function Console({ report: reportNow, fail: failNow }: { report: Report; fail: F
   const register = () =>
     guard(async () => {
       const made = (await call("create", { url, events: picked })) as Endpoint;
-      const { secret: once, ...rest } = made;
-      setSecret(once ?? ""); // shown once below, never kept anywhere else
+      // The signing secret never reaches this page: the server keeps it for the receiver (see the note below).
+      setHeld(Boolean(made.secret_held_by_server));
       await loadEndpoints();
-      return rest;
+      return made;
     });
 
   const pending = Object.entries(received.marks);
@@ -110,7 +110,7 @@ function Console({ report: reportNow, fail: failNow }: { report: Report; fail: F
         main={
           <>
             <h2>Register an endpoint</h2>
-            <p className="meta-row">Narro sends a challenge first; this app&apos;s receiver answers it when NARRO_WEBHOOK_SECRET is set. The address must be https on a public host.</p>
+            <p className="meta-row">Narro sends a challenge first; this app&apos;s receiver echoes it so the endpoint becomes active. The address must be https on a public host.</p>
             <label className="field">
               <span>Endpoint URL</span>
               <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://example.test/api/webhooks/receiver" />
@@ -129,13 +129,13 @@ function Console({ report: reportNow, fail: failNow }: { report: Report; fail: F
             <button className="primary" type="button" disabled={busy || !url || !picked.length} onClick={register}>
               Register endpoint
             </button>
-            {secret ? (
+            {held ? (
               <div className="panel">
-                <p className="ok">Signing secret, shown once. Put it in NARRO_WEBHOOK_SECRET on the server.</p>
-                <pre>{secret}</pre>
-                <button className="secondary" type="button" onClick={() => setSecret("")}>
-                  Hide it
-                </button>
+                <p className="ok">Endpoint registered. Its signing secret is held by this server only, for the receiver; it is never sent to the browser.</p>
+                <p className="meta-row">
+                  For a deployment of your own: Narro shows the secret once, when you create the endpoint. Put it in the server environment as
+                  NARRO_WEBHOOK_SECRET, never in client code, and verify every delivery on the server. This demo keeps it in memory until the server restarts; then register the endpoint again or set the variable.
+                </p>
               </div>
             ) : null}
           </>

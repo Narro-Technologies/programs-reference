@@ -3,18 +3,19 @@
 
 export type Feed = "opportunities" | "pairs" | "pilots" | "documents" | "rounds" | "statuses";
 
-/** Every event type a webhook endpoint can subscribe to (openapi-standard-v1, WebhookEndpointInput.events). The list can grow: tolerate unknown types. */
+/** The event types this demo offers (WebhookEndpointInput.events in the OpenAPI, minus the removed, deprecated and closed ones). The list can grow: tolerate unknown types. At most 20 per endpoint. */
 export const EVENT_TYPES = [
   "opportunity.offered", "opportunity.closing", "opportunity.reminder", "opportunity.status_changed",
   "pair.offered", "pair.reminder",
   "document.review_ready", "document.processed",
   "round.status_changed", "round.updated", "round.request_updated",
-  "founder.matches_ready", "matches.published", "matches.updated",
   "deliverable.status_changed", "account.provisioned", "intro.state_changed", "intro.requested", "intro.status_changed",
   "version.deprecation_notice", "founder.deleted", "founder.offboarded", "founder.email",
   "partner.suspended", "partner.killed", "key.status_changed",
-  "intake.processed", "event.added", "event.changed", "registration.created", "registration.cancelled", "query.completed",
+  "intake.processed", "query.completed",
 ] as const;
+// Left out of the list on purpose: matches.published and matches.updated (no longer sent), founder.matches_ready (deprecated: use
+// pair.offered and opportunity.offered), and event.added, event.changed, registration.created, registration.cancelled (Events is a closed product).
 
 const LABELS: Record<string, string> = {
   "opportunity.offered": "Opportunity offered",

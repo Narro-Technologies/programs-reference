@@ -282,5 +282,116 @@ export const deleteWebhook = key("DELETE /webhooks/{id}", { nb: 1 });
 export const listWebhookEvents = key("GET /webhook-events", { q: ["limit", "cursor"] });
 export const replayWebhookEvent = key("POST /webhook-events/{id}:replay", { nb: 1 });
 
+// Introductions and statuses (continued): a founder asks for an introduction only on a match of an offered pair (match_ref from GET /me/pairs).
+export const requestIntro = founder("POST /me/intros");
+export const listPipeline = founder("GET /me/pipeline", { q: ["limit", "cursor"] });
+export const updatePipelineItem = founder("PATCH /me/pipeline");
+export const submitProfile = founder("POST /me/profile");
+export const confirmAccountLink = founder("POST /me/account:confirm-link");
+
+// Program administration with the partner key: cohort, roster, access codes, founder details, company forms
+export const getCohort = key("GET /cohorts/{id}", { fx: { id: "current" } });
+export const getCohortRequirements = key("GET /cohorts/{id}/requirements", { fx: { id: "current" } });
+export const loadRoster = key("PUT /cohorts/{id}/roster", { fx: { id: "current" } });
+export const issueCodes = key("POST /cohorts/{id}/codes:issue", { fx: { id: "current" } });
+export const revokeCode = key("POST /codes/{id}:revoke", { nb: 1 });
+export const updateFounderDetails = key("PATCH /cohorts/{id}/founders/{founder_id}", { fx: { id: "current" } });
+export const getFounderCompany = key("GET /cohorts/{id}/founders/{founder_id}/company", { fx: { id: "current" } });
+export const replaceFounderCompany = key("PUT /cohorts/{id}/founders/{founder_id}/company", { fx: { id: "current" } });
+export const updateFounderCompany = key("PATCH /cohorts/{id}/founders/{founder_id}/company", { fx: { id: "current" } });
+export const getFounderRequirements = key("GET /cohorts/{id}/founders/{founder_id}/requirements", { fx: { id: "current" } });
+export const getFounderProfileReadiness = key("GET /cohorts/{id}/founders/{founder_id}/profile/readiness", { fx: { id: "current" } });
+/** Files a document for a founder through the cohort form; same result as uploadDocument. Pass { files, metadata }. */
+export const uploadFounderDocument = key("POST /cohorts/{id}/founders/{founder_id}/documents", { mp: 1, fx: { id: "current" } });
+export const listProgramIntros = key("GET /intros", { q: ["status", "founder_id", "limit", "cursor"] });
+
+// Billing reads (partner key, scope usage.read)
+export const listIntroCharges = key("GET /billing/intro-charges", { q: ["limit", "cursor"] });
+export const getCohortUsage = key("GET /cohorts/{id}/usage", { q: ["limit", "cursor"], fx: { id: "current" } });
+
+// Intake: facts and documents for a program intake record (founder files go through uploadDocument)
+export const submitIntake = key("POST /intake");
+export const submitIntakeDocument = key("POST /intake/documents", { mp: 1 });
+export const getIntake = key("GET /intake/{id}");
+
+// Modules, materials and deliverables
+export const listModules = key("GET /modules", { q: ["cohort_id", "limit", "cursor"] });
+/** cohort_id is optional: the key's cohort. A taken ordinal answers 409 ordinal_taken with next_free_ordinal. */
+export const createModule = key("POST /modules");
+export const createCohortModule = key("POST /cohorts/{id}/modules", { fx: { id: "current" } });
+export const deleteModule = key("DELETE /modules/{id}", { nb: 1 });
+export const listModuleMaterials = key("GET /modules/{id}/materials", { q: ["limit", "cursor"] });
+export const createModuleMaterial = key("POST /modules/{id}/materials");
+export const listCohortDeliverables = key("GET /cohorts/{id}/deliverables", { q: ["module_id", "limit", "cursor"], fx: { id: "current" } });
+export const listModuleDeliverables = founder("GET /modules/{id}/deliverables", { q: ["limit", "cursor"] });
+export const submitDeliverable = founder("POST /modules/{id}/deliverables", { mp: 1 });
+export const getDeliverable = founder("GET /deliverables/{id}");
+
+// Records Narro keeps for a founder (founder token)
+export const listDeepDives = founder("GET /deep-dives", { q: ["status", "from", "founder_id", "limit"] });
+export const listPitches = founder("GET /pitches", { q: ["status", "from", "founder_id", "limit"] });
+export const listScreenings = founder("GET /screenings", { q: ["status", "from", "founder_id", "limit"] });
+export const listFounderMeetings = founder("GET /meetings", { q: ["status", "from", "founder_id", "limit"] });
+
+// ---- Ask Narro (the 2026-11-14 guide, docs/partners/ASK_NARRO.md): the founder's personalised answers --------------
+// Needs the founder token (a partner key alone gets 403 founder_token_required for an open question). `ref` is the founder's
+// account ref (acc_..., from getAccount). A question ends as answered, failed (failure.next_step) or cancelled, never as an
+// error page: a slow or failed answer is a state, not an HTTP error. Questions that would list investors are refused
+// (410 investor_lists_removed): investors reach a founder only as pairs.
+export type NarroAnswerState = "queued" | "working" | "answered" | "failed" | "cancelled";
+/** QueryResult (200) or QueryJob (202). While queued or working only id, state, thread_id and retry_after_seconds are set. */
+export type NarroAnswer = {
+  id: string; state: NarroAnswerState | string; intent?: string; thread_id?: string; question?: string;
+  answer_text?: string; answer?: { text: string; inference: boolean; refs: string[] }[];
+  /** Why it failed and what to do next. */
+  failure?: { code: "timed_out" | "unavailable" | "withheld" | "not_answerable" | "interrupted" | string; message: string; next_step: "retry" | "rephrase" | "complete_profile" | "contact_support" | string };
+  /** company_profile_incomplete: the answer is general where the profile is missing; `missing` names the fields. */
+  notice?: { code: string; message: string; missing?: string[] };
+  regenerated_from?: string; retry_after_seconds?: number; created_at?: string; completed_at?: string;
+};
+export type NarroAnswerList = { data: NarroAnswer[]; next_cursor: string | null };
+/** 200 with the answer within a few seconds, else 202 with the id: poll getQuery or wait for the query.completed webhook. text: up to 500 characters; thread_id: a follow-up. */
+export const createQuery = founder("POST /founders/{ref}/queries");
+/** 202 while queued or working (wait retry_after_seconds), 200 when answered, failed or cancelled. */
+export const getQuery = founder("GET /founders/{ref}/queries/{query_ref}");
+/** History, newest first. Optional thread_id, limit (1 to 100) and cursor. */
+export const listQueries = founder("GET /founders/{ref}/queries", { q: ["thread_id", "limit", "cursor"] });
+/** Stops a queued or working question: 200 cancelled. No body. */
+export const cancelQuery = founder("POST /founders/{ref}/queries/{query_ref}:cancel", { nb: 1 });
+/** Runs a failed or cancelled question again under the same id. No body. */
+export const retryQuery = founder("POST /founders/{ref}/queries/{query_ref}:retry", { nb: 1 });
+/** A new answer to the same question in the same conversation, under a new id (regenerated_from). No body. */
+export const regenerateQuery = founder("POST /founders/{ref}/queries/{query_ref}:regenerate", { nb: 1 });
+/** Structured questions (a match, the pipeline, a draft). Not for investor lists: those answer 410. */
+export const queryFounder = founder("POST /founders/{ref}/query");
+/** A thumb on an answer: { ref, id, rating: "up" | "down" }. */
+export const queryFeedback = founder("POST /founders/{ref}/query/{id}/feedback");
+export const createVoiceSession = founder("POST /founders/{ref}/voice-sessions");
+export const askNarro = createQuery;
+export const getNarroAnswer = getQuery;
+export const listNarroAnswers = listQueries;
+export const cancelNarroAnswer = cancelQuery;
+export const retryNarroAnswer = retryQuery;
+export const regenerateNarroAnswer = regenerateQuery;
+export const feedbackNarroAnswer = queryFeedback;
+/** Poll until the question is answered, failed or cancelled, waiting retry_after_seconds between polls. A client timeout loses nothing: call this again with the id. */
+export async function waitForNarroAnswer(founderToken: string, ref: string, answer: NarroAnswer, o: { signal?: AbortSignal; onUpdate?: (a: NarroAnswer) => void } = {}): Promise<NarroAnswer> {
+  let current = answer;
+  while (current.state === "queued" || current.state === "working") {
+    o.signal?.throwIfAborted();
+    await sleep(Math.min(Math.max(current.retry_after_seconds ?? 3, 1), 10) * 1000);
+    current = await getQuery<NarroAnswer>(founderToken, { ref, query_ref: answer.id });
+    o.onUpdate?.(current);
+  }
+  return current;
+}
+
+// Left out on purpose, with the reason (docs/partners/PROGRAMS_API_V2.md, "Removed and deprecated"):
+//  - customers (listCustomers, getCustomer, listCustomerTargets): removed, 410 customers_removed. Use listPilots.
+//  - investor lists, research and network routes: removed, 410 investor_lists_removed. Use listPairs and getPair.
+//  - getMatchingStatus, getFounderMatchingStatus, refreshFounderMatching: deprecated. Use getOpportunitiesStatus and getPairsStatus.
+//  - events (listFounderEvents ... cancelRegistration) and createWidgetToken: closed products, 403 product_unavailable for every key.
+//  - magic-link sign-in, redeemCode and the signed connector and investor reply links: hosted by Narro for the founder, connector or investor; a program does not call them.
+
 /** Every item of a list: `for await (const x of paginate((cursor) => listPilots(token, { cursor })))`. */
 export type V2Page<T> = { data: T[]; next_cursor: string | null };

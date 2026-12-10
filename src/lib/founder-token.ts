@@ -61,6 +61,13 @@ export async function signInSeat(seat: Seat): Promise<MintSummary> {
   return summary;
 }
 
+/** The founder record id (fdr_...) of a signed-in seat, as the mint returned it. Program calls with the partner key name the founder by it. */
+export async function seatFounderId(seat: Seat): Promise<string> {
+  const id = (await current(seat)).founderId;
+  if (!id) throw new NarroError("founder_id_missing", "The founder token answer had no founder_id.", "Sign in again.", 502, null);
+  return id;
+}
+
 export async function seatToken(seat: Seat): Promise<string> {
   return (await current(seat)).token;
 }

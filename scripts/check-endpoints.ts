@@ -99,6 +99,11 @@ const NEEDED: [string, string][] = [
   ["GET", "/me/pairs"], ["GET", "/me/pairs/status"], ["GET", "/me/pilots"], ["GET", "/me/statuses"],
   ["GET", "/webhooks"], ["POST", "/webhooks"], ["DELETE", "/webhooks/{id}"], ["GET", "/webhook-events"], ["POST", "/webhook-events/{id}:replay"],
   ["POST", "/sandbox/events:trigger"],
+  // Program features that stay in the demo (supported, not deprecated)
+  ["GET", "/me/pipeline"], ["GET", "/me/intros"], ["GET", "/cohorts/{id}"], ["PUT", "/cohorts/{id}/roster"], ["POST", "/cohorts/{id}/codes:issue"],
+  ["GET", "/modules"], ["GET", "/cohorts/{id}/deliverables"], ["GET", "/billing/intro-charges"], ["GET", "/cohorts/{id}/usage"],
+  ["POST", "/intake"], ["GET", "/intake/{id}"], ["GET", "/deep-dives"], ["GET", "/pitches"], ["GET", "/screenings"], ["GET", "/meetings"],
+  ["POST", "/founders/{ref}/queries"], ["GET", "/founders/{ref}/queries/{query_ref}"],
 ];
 const REMOVED_PATHS = ["/me/customers", "/me/customers/{ref}", "/me/targets/customers", "/me/investors", "/me/matches/investors", "/matches"];
 const REMOVED_PREFIXES = ["/network", "/me/investors"];
@@ -183,6 +188,36 @@ async function main(): Promise<void> {
   }
   await step({ area: "webhooks", op: "POST /sandbox/events:trigger (triggerSandboxEvent)", run: () => send("POST", "/sandbox/events:trigger", KEY, { json: { type: "opportunity.offered" } }), ok: [200, 202], note: (r) => `event ${r.body?.event_id ?? "?"}; queued ${r.body?.queued ?? "?"}; synthetic ${r.body?.synthetic ?? "?"}` });
   if (hookId) await step({ area: "webhooks", op: "DELETE /webhooks/{id} (deleteWebhook)", run: () => send("DELETE", `/webhooks/${encodeURIComponent(hookId)}`, KEY), ok: [200, 202, 204] });
+
+  // 3b. Program features that stay: pipeline, program administration, billing, intake, records, modules, Ask Narro.
+  await step({ area: "pipeline", op: "GET /me/pipeline (listPipeline)", run: () => as("GET", "/me/pipeline?limit=5"), note: (r) => `${(r.body?.data ?? []).length} card(s)` });
+  await step({ area: "pipeline", op: "GET /me/intros (listIntros)", run: () => as("GET", "/me/intros?limit=5"), note: (r) => `${(r.body?.data ?? []).length} request(s)` });
+  const founderId = (await as("GET", "/me/account")).body?.founder_id;
+  await step({ area: "program", op: "GET /cohorts/current (getCohort)", run: () => send("GET", "/cohorts/current", KEY), note: (r) => `status ${r.body?.status ?? "?"}; members ${r.body?.member_count ?? "?"}` });
+  await step({ area: "program", op: "PUT /cohorts/current/roster (loadRoster)", run: () => send("PUT", "/cohorts/current/roster", KEY, { json: { founders: [{ program_email: email, member_id: `check-${RUN}`, display_name: "Check Founder", company_name: `Check ${RUN} (sample)` }] } }), note: (r) => `${(r.body?.data ?? []).length} founder(s)` });
+  const issued = await step({ area: "program", op: "POST /cohorts/current/codes:issue (issueCodes)", run: () => send("POST", "/cohorts/current/codes:issue", KEY, { json: { delivery: "export_once", founder_ids: [typeof founderId === "string" && founderId ? founderId : `check-${RUN}`], expiry_days: 1 } }), ok: [200, 201], note: (r) => `${(r.body?.data ?? []).length} code(s)` });
+  const codeId = String(issued?.body?.data?.[0]?.id ?? "");
+  if (codeId) await step({ area: "program", op: "POST /codes/{id}:revoke (revokeCode)", run: () => send("POST", `/codes/${encodeURIComponent(codeId)}:revoke`, KEY), ok: [200, 202, 204] });
+  await step({ area: "program", op: "GET /modules (listModules)", run: () => send("GET", "/modules?limit=5", KEY), note: (r) => `${(r.body?.data ?? []).length} module(s)` });
+  await step({ area: "program", op: "GET /cohorts/current/deliverables (listCohortDeliverables)", run: () => send("GET", "/cohorts/current/deliverables?limit=5", KEY), note: (r) => `${(r.body?.data ?? []).length} submission(s)` });
+  await step({ area: "billing", op: "GET /billing/intro-charges (listIntroCharges)", run: () => send("GET", "/billing/intro-charges?limit=5", KEY), note: (r) => `${(r.body?.data ?? []).length} charge(s)` });
+  await step({ area: "billing", op: "GET /cohorts/current/usage (getCohortUsage)", run: () => send("GET", "/cohorts/current/usage?limit=5", KEY), note: (r) => `${(r.body?.data ?? []).length} row(s)` });
+  const metric = await step({ area: "intake", op: "POST /intake (submitIntake)", run: () => send("POST", "/intake", KEY, { json: { founder_id: founderId, type: "metric", name: "mrr", value: 12000, currency: "CAD", period: "2026-10" } }), ok: [200, 201, 202], note: (r) => `status ${r.body?.status ?? "?"}` });
+  const receipt = String(metric?.body?.id ?? "");
+  if (receipt) await step({ area: "intake", op: "GET /intake/{id} (getIntake)", run: () => send("GET", `/intake/${encodeURIComponent(receipt)}`, KEY), note: (r) => `status ${r.body?.status ?? "?"}` });
+  for (const [path, op] of [["/deep-dives", "listDeepDives"], ["/pitches", "listPitches"], ["/screenings", "listScreenings"], ["/meetings", "listFounderMeetings"]] as const) {
+    await step({ area: "records", op: `GET ${path} (${op})`, run: () => as("GET", `${path}?limit=5`), note: (r) => `${(r.body?.data ?? []).length} record(s)` });
+  }
+  // Ask Narro (docs/partners/ASK_NARRO.md): 200 with the answer, or 202 with a job to poll. A failed question is still a normal answer.
+  const accountRef = String((await as("GET", "/me/account")).body?.account_ref ?? "");
+  if (/^acc_/.test(accountRef)) {
+    const asked = await step({ area: "ask-narro", op: "POST /founders/{ref}/queries (createQuery)", run: () => as("POST", `/founders/${encodeURIComponent(accountRef)}/queries`, { json: { text: "How should I prepare for my first investor meetings?" } }), ok: [200, 202], note: (r) => `state ${r.body?.state ?? "?"}` });
+    const queryId = String(asked?.body?.id ?? "");
+    if (queryId) await step({ area: "ask-narro", op: "GET /founders/{ref}/queries/{query_ref} (getQuery)", run: () => as("GET", `/founders/${encodeURIComponent(accountRef)}/queries/${encodeURIComponent(queryId)}`), ok: [200, 202], note: (r) => `state ${r.body?.state ?? "?"}` });
+    await step({ area: "ask-narro", op: "GET /founders/{ref}/queries (listQueries)", run: () => as("GET", `/founders/${encodeURIComponent(accountRef)}/queries?limit=5`), note: (r) => `${(r.body?.data ?? []).length} question(s)` });
+  } else {
+    rows.push({ area: "ask-narro", op: "POST /founders/{ref}/queries (createQuery)", status: null, verdict: "FAIL", code: "no_account_ref", note: "GET /me/account did not return an account_ref." });
+  }
 
   // 4. Removed routes answer 410 with the founder's token.
   for (const path of ["/me/customers", "/me/investors", "/me/targets/customers", "/me/matches/investors"]) {

@@ -15,3 +15,6 @@ export function bindMember(run: (seat: Seat, action: string, input: Record<strin
     }
   };
 }
+
+/** A partner-key feature (program-level calls: roster, billing, intake, modules). Still needs a signed-in demo seat; the key stays on the server. */
+export const bindKey = bindMember;
