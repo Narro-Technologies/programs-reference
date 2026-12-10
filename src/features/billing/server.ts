@@ -1,14 +1,12 @@
 /**
- * Billing reads. Copy with view.tsx and app/api/billing/route.ts.
- * Auth: partner key. Scope: usage.read
+ * Billing reads. Auth: partner key. Scope: usage.read
  * GET /billing/intro-charges, GET /cohorts/current/usage
  */
-import { getCohortUsage, listIntroCharges } from "../../../narro";
-import { NarroError } from "@/lib/narro";
-import { live } from "@/lib/portal";
+import { getCohortUsage, listIntroCharges, NarroError } from "../../../narro";
+import type { Seat } from "@/lib/types";
 
-export async function runBilling(action: string) {
-  if (action === "charges") return live(() => listIntroCharges({ limit: 25 }));
-  if (action === "usage") return live(() => getCohortUsage({ limit: 25 }));
-  throw new NarroError(400, "invalid_enum", "Choose charges or usage.");
+export async function runBilling(_seat: Seat, action: string) {
+  if (action === "charges") return listIntroCharges({ limit: 25 });
+  if (action === "usage") return getCohortUsage({ limit: 25 });
+  throw new NarroError("invalid_enum", "Choose charges or usage.", "Use charges or usage.", 400, null);
 }

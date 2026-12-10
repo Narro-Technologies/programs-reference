@@ -3,10 +3,9 @@
  * Auth: founder token. Scopes: records.read, meetings.read
  * GET /deep-dives | /pitches | /screenings | /meetings
  */
-import { listDeepDives, listFounderMeetings, listPitches, listScreenings } from "../../../narro";
-import { NarroError } from "@/lib/narro";
-import { live, liveToken } from "@/lib/portal";
-import type { Founder } from "@/lib/types";
+import { listDeepDives, listFounderMeetings, listPitches, listScreenings, NarroError } from "../../../narro";
+import { withFounderToken } from "@/lib/founder-token";
+import type { Seat } from "@/lib/types";
 
 const calls = {
   "deep-dives": listDeepDives,
@@ -15,9 +14,8 @@ const calls = {
   meetings: listFounderMeetings,
 };
 
-export async function runRecords(founder: Founder, action: string) {
+export async function runRecords(seat: Seat, action: string) {
   const call = calls[action as keyof typeof calls];
-  if (!call) throw new NarroError(400, "invalid_enum", "Choose a record type.");
-  const token = await liveToken(founder);
-  return live(() => call(token, { limit: 10 }));
+  if (!call) throw new NarroError("invalid_enum", "Choose a record type.", "Use deep-dives, pitches, screenings or meetings.", 400, null);
+  return withFounderToken(seat, (token) => call(token, { limit: 10 }));
 }

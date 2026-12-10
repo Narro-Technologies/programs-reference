@@ -1,2 +1,5 @@
 import { AskNarroView } from "@/features/ask-narro/view";
-export default function Page() { return <AskNarroView />; }
+
+export default function Page() {
+  return <AskNarroView />;
+}

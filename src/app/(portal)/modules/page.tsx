@@ -1,5 +1,5 @@
-import { ModulesBoard } from "@/components/modules-board";
+import { ModulesView } from "@/features/modules/view";
 
-export default function ModulesPage() {
-  return <ModulesBoard />;
+export default function Page() {
+  return <ModulesView />;
 }

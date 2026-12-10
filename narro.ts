@@ -5,14 +5,14 @@ import { request as httpsRequest } from "node:https";
 
 const KEY_ENV = "NARRO_PROGRAMS_API_KEY";
 const BASE_ENV = "NARRO_PROGRAMS_API_BASE_URL";
-const BODY_DEFAULTS = {schema_version: "standard.v1"};
+const BODY_DEFAULTS = { schema_version: "standard.v1" };
 const TIMEOUT_MS = 30_000;
 const MAX_ATTEMPTS = 5;
 const FIX: Record<number, string> = { 400: "Fix the arguments (SETUP.md, Endpoints).", 401: `Check ${KEY_ENV} or the founder token.`, 402: "Finish Billing in the Partner Hub.", 403: "Not permitted for this key or founder (SETUP.md, Troubleshooting).", 404: "Check the id.", 409: "Read the current state, then retry.", 410: "This version is retired: update the base URL.", 422: "Refused as sent: see SETUP.md, Troubleshooting.", 429: "Wait Retry-After seconds.", 500: "Retry later; quote the request id.", 503: "Retry later." };
 
 export type Args = Record<string, unknown>;
 export type Opts = { founderToken?: string; idempotencyKey?: string; signingSecret?: string; signal?: AbortSignal };
-type Spec = { q?: string[]; h?: Record<string, string>; fx?: Record<string, string>; set?: Args; mp?: 1; nb?: 1; retry?: 1; sig?: 1; anon?: 1; pub?: 1 };
+type Spec = { q?: string[]; h?: Record<string, string>; fx?: Record<string, string>; set?: Args; mp?: 1; nb?: 1; retry?: 1 };
 
 /** Every failure. `code` is specific in the sandbox and for founder-actionable cases; otherwise it is the category. Branch on `category` first. */
 export class NarroError extends Error {
@@ -104,7 +104,7 @@ export async function call<T = any>(route: string, a: Args = {}, s: Spec = {}, o
   const qs = new URLSearchParams();
   for (const n of s.q ?? []) { const v = take(n); if (v != null) qs.set(n, Array.isArray(v) ? v.join(",") : String(v)); }
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (!s.anon) headers.Authorization = `Bearer ${o.founderToken ?? env(KEY_ENV)}`;
+  headers.Authorization = `Bearer ${o.founderToken ?? env(KEY_ENV)}`;
   for (const [n, h] of Object.entries(s.h ?? {})) { const v = take(n); if (v != null) headers[h] = String(v); }
   let body: string | FormData | undefined;
   if (s.mp) {
@@ -120,7 +120,7 @@ export async function call<T = any>(route: string, a: Args = {}, s: Spec = {}, o
   if (body !== undefined || s.nb || method === "DELETE") headers["Idempotency-Key"] = o.idempotencyKey ?? randomUUID();
   // Retry only what cannot apply twice: reads, keyed or self-deduplicating writes; and 429 (refused before it ran).
   const safe = method === "GET" || Boolean(headers["Idempotency-Key"] || s.retry);
-  const root = s.pub ? "https://api.thenarro.com/public/standard/v1" : env(BASE_ENV);
+  const root = env(BASE_ENV);
   const url = `${root.replace(/\/+$/, "")}${path}${qs.toString() ? `?${qs}` : ""}`;
   for (let attempt = 1; ; attempt += 1) {
     let res: { status: number; headers: Headers; text: string };
@@ -178,160 +178,201 @@ export async function narroPing() {
   return r;
 }
 
-// Generated from the Programs API schema: one function per endpoint (section 6).
-export const listIntroCharges = key("GET /billing/intro-charges", {q: ["limit","cursor"]});
-export const revokeCode = key("POST /codes/{id}:revoke", {nb: 1});
-export const getCohort = key("GET /cohorts/{id}", {fx: {id: "current"}});
-export const issueCodes = key("POST /cohorts/{id}/codes:issue", {fx: {id: "current"}});
-export const listCohortDeliverables = key("GET /cohorts/{id}/deliverables", {q: ["module_id","limit","cursor"],fx: {id: "current"}});
-export const updateFounderDetails = key("PATCH /cohorts/{id}/founders/{founder_id}", {fx: {id: "current"}});
-export const getFounderMatchingStatus = key("GET /cohorts/{id}/founders/{founder_id}/matching", {fx: {id: "current"}});
-export const refreshFounderMatching = key("POST /cohorts/{id}/founders/{founder_id}/matching:refresh", {fx: {id: "current"},nb: 1});
-export const loadRoster = key("PUT /cohorts/{id}/roster", {fx: {id: "current"}});
-export const getCohortUsage = key("GET /cohorts/{id}/usage", {q: ["limit","cursor"],fx: {id: "current"}});
-export const listDeepDives = founder("GET /deep-dives", {q: ["status","from","founder_id","limit"]});
-export const getDeliverable = founder("GET /deliverables/{id}");
-export const listFounderEvents = founder("GET /events", {q: ["founder_id","limit","cursor","from","to","category","region","source"]});
-export const createPartnerEvent = key("POST /events");
-export const getFounderEvent = founder("GET /events/{id}");
-export const changePartnerEvent = key("PATCH /events/{id}");
-export const registerForEvent = founder("POST /events/{id}/registrations", {nb: 1});
-export const cancelRegistration = founder("DELETE /events/{id}/registrations/{rid}");
-export const createFounderToken = key("POST /founder-tokens");
-export const createQuery = key("POST /founders/{ref}/queries");
-export const getQuery = key("GET /founders/{ref}/queries/{query_ref}");
-export const queryFounder = founder("POST /founders/{ref}/query");
-export const queryFeedback = founder("POST /founders/{ref}/query/{id}/feedback");
-export const submitIntake = key("POST /intake");
-export const submitIntakeDocument = key("POST /intake/documents", {mp: 1});
-export const getIntake = key("GET /intake/{id}");
-export const listProgramIntros = key("GET /intros", {q: ["status","founder_id","limit"]});
-export const createMatches = founder("POST /matches");
-export const getAccount = founder("GET /me/account");
-export const confirmAccountLink = founder("POST /me/account:confirm-link");
-export const listCustomers = founder("GET /me/customers", {q: ["geography","tier","sectors","warm_intro","status","facets","limit","cursor"]});
-export const getCustomer = founder("GET /me/customers/{ref}");
-export const listIntros = founder("GET /me/intros", {q: ["limit","cursor"]});
-export const requestIntro = founder("POST /me/intros");
-export const getIntro = founder("GET /me/intros/{id}");
-export const withdrawIntro = founder("POST /me/intros/{id}:withdraw");
-export const listInvestors = founder("GET /me/investors", {q: ["stages","cheque_band","geography","tier","type","sectors","topics","warm_intro","status","facets","limit","cursor"]});
-export const getInvestor = founder("GET /me/investors/{ref}");
-export const investorInterests = founder("GET /me/investors/{ref}/interests");
-export const investorTopics = founder("GET /me/investors/{ref}/topics");
-export const investorActivity = founder("GET /me/investors/{ref}/activity");
-export const investorSimilar = founder("GET /me/investors/{ref}/similar", {q: ["limit"]});
-export const investorFit = founder("GET /me/investors/{ref}/fit");
-export const investorPosts = founder("GET /me/investors/{ref}/posts", {q: ["limit","cursor"]});
-export const investorContent = founder("GET /me/investors/{ref}/content", {q: ["limit","cursor"]});
-export const listInvestorMatches = founder("GET /me/matches/investors", {q: ["limit","cursor"]});
-export const getMatchingStatus = founder("GET /me/matches/status");
-export const listPipeline = founder("GET /me/pipeline", {q: ["limit","cursor"]});
-export const updatePipelineItem = founder("PATCH /me/pipeline");
-export const submitProfile = founder("POST /me/profile");
-export const listStatuses = founder("GET /me/statuses");
-export const listCustomerTargets = founder("GET /me/targets/customers", {q: ["limit","cursor"]});
-export const listFounderMeetings = founder("GET /meetings", {q: ["status","from","founder_id","limit"]});
-export const listModules = key("GET /modules", {q: ["cohort_id","limit","cursor"]});
-export const createModule = key("POST /modules"); // cohort_id optional: the key's cohort. A taken ordinal: 409 ordinal_taken, next_free_ordinal.
-export const createCohortModule = key("POST /cohorts/{id}/modules", {fx: {id: "current"}});
-export const deleteModule = key("DELETE /modules/{id}");
-export const listModuleDeliverables = founder("GET /modules/{id}/deliverables", {q: ["limit","cursor"]});
-export const submitDeliverable = founder("POST /modules/{id}/deliverables", {mp: 1});
-export const listModuleMaterials = key("GET /modules/{id}/materials", {q: ["limit","cursor"]});
-export const createModuleMaterial = key("POST /modules/{id}/materials");
-export const networkChanges = founder("POST /network/changes");
-export const networkGaps = founder("POST /network/gaps");
-export const networkIntroducers = founder("POST /network/introducers");
-export const networkMeetFirst = founder("POST /network/meet-first");
-export const networkPath = founder("POST /network/path");
-export const networkRaisePathway = founder("POST /network/raise-pathway");
-export const networkRooms = founder("POST /network/rooms");
-export const getKeyStatus = key("GET /partner/keys/{key_ref}/status");
+// ---- Partner API v2 (release 2.0, /public/standard/v1). One export per operationId. ------------------------------
+// Auth: the partner key (`key`) or a founder token (`founder`, first argument). Writes send an Idempotency-Key
+// automatically. Body fields are the request schema of the operation (see the OpenAPI, components.schemas).
+// `nb` marks a write with no request body. Reads of a list take `limit` and `cursor` (see `paginate`).
+
+// Sign-in and keys
 export const ping = key("GET /ping");
-export const listPitches = founder("GET /pitches", {q: ["status","from","founder_id","limit"]});
-export const listRounds = founder("GET /rounds", {q: ["founder_id"]});
-export const startRound = founder("POST /rounds");
-export const changeRound = founder("PATCH /rounds/{id}", {h: {if_match: "If-Match"}});
-export const endRound = founder("POST /rounds/{id}/end");
-export const listScreenings = founder("GET /screenings", {q: ["status","from","founder_id","limit"]});
-export const listWebhookEvents = key("GET /webhook-events", {q: ["limit","cursor"]});
-export const replayWebhookEvent = key("POST /webhook-events/{id}:replay", {nb: 1});
-export const listWebhooks = key("GET /webhooks", {q: ["limit","cursor"]});
-export const createWebhook = key("POST /webhooks");
-export const deleteWebhook = key("DELETE /webhooks/{id}");
-export const createWidgetToken = key("POST /widget-tokens");
-export const getOpenApi = key("GET /openapi.json", { anon: 1, pub: 1 }); // no credential: public path. /programs/v1/openapi.json needs the key.
-export const readMagicLink = key("GET /auth/magic/{token}", { anon: 1, pub: 1 });
-export const submitMagicLink = key("POST /auth/magic/{token}", { anon: 1, pub: 1 });
-export const redeemAccessCode = key("POST /auth/redeem", { anon: 1, pub: 1 });
+export const getOpenApiDocument = key("GET /openapi.json");
+/** Mints a founder token (15 minutes; refresh at refresh_after). Creates the founder when new. Body: FounderTokenRequestInput. */
+export const createFounderToken = key("POST /founder-tokens");
+export const getAccount = founder("GET /me/account");
+export const getKeyStatus = key("GET /partner/keys/{key_ref}/status");
+
+// Sandbox controls (test key only)
 export const resetSandbox = key("POST /sandbox:reset", { nb: 1 });
-// Sandbox controls (test keys only; a live key gets 403 sandbox_only). In the OpenAPI, not yet on the docs site.
 export const getSandboxWorkspace = key("GET /sandbox/workspace");
 export const triggerSandboxEvent = key("POST /sandbox/events:trigger");
 export const advanceSandboxIntro = key("POST /sandbox/intros/{id}:advance");
 
-// ---- Company profile and requirements (live since 2026-11-13). ---------------------------------------------------
-// Matching, network, investor fit and intros read the founder's company profile. A gated call made while a required
-// field is missing answers 409 company_profile_incomplete (err.feature, err.missing, err.hint, err.fixCall).
-// A bad value answers 400 company_profile_invalid (err.errors[] with allowed values). Option fields (industry,
-// company_stage, legal_structure, company_size) take the slug or the label. PATCH /cohorts/{id}/founders/{founder_id}
-// (updateFounderDetails) takes the same company block under "company", with the same validation.
-/** CompanyProfileInput. Option fields take the slug or the label. Every field optional on PATCH; company_name required on PUT. */
-export type CompanyProfileInput = {
-  company_name?: string; industry?: string; company_stage?: string; city?: string; province?: string; country?: string;
-  summary?: string; target_market?: string; business_model?: string; website?: string;
-  problem_statement?: string; solution?: string; competitive_advantages?: string; dba?: string;
-  legal_structure?: string; company_size?: string; postal_code?: string;
-  /** Whole amount in raise_currency. Recommended for investor matching (the cheque factor). */
-  raise_amount?: number; raise_currency?: "CAD" | "USD"; // default CAD
-  /** Up to 10 of the 49 sub-category slugs (or labels): finer than industry. */
-  sub_categories?: string[];
-};
-/** A feature in GET .../requirements. warning: a missing recommended field can leave results empty (show it). */
-export type FeatureRequirement = {
-  feature: string; label: string; status: "ready" | "degraded" | "blocked"; required: string[]; missing: string[];
-  recommended: string[]; unrecognized?: string[]; hint: string; warning?: string;
-  fix?: { method: string; path: string; body_example?: Record<string, string> };
-};
-
-export const getFounderCompany = key("GET /cohorts/{id}/founders/{founder_id}/company", {fx: {id: "current"}});
-export const replaceFounderCompany = key("PUT /cohorts/{id}/founders/{founder_id}/company", {fx: {id: "current"}});
-export const updateFounderCompany = key("PATCH /cohorts/{id}/founders/{founder_id}/company", {fx: {id: "current"}});
-export const getFounderRequirements = key("GET /cohorts/{id}/founders/{founder_id}/requirements", {fx: {id: "current"}});
-export const getCohortRequirements = key("GET /cohorts/{id}/requirements", {fx: {id: "current"}});
+// Company profile and readiness
 export const getMyCompany = founder("GET /me/company");
 export const updateMyCompany = founder("PATCH /me/company");
+export const getMyProfileReadiness = founder("GET /me/profile/readiness");
 export const getMyRequirements = founder("GET /me/requirements");
-// ---- Ask Narro (the founder's personalised answers from Narro's assistant; read-only) ----------------------------
-// Needs the founder token: a partner key alone gets 403 founder_token_required for an open question. `ref` is the
-// founder's account ref (acc_..., from getAccount). A question ends as answered, failed (failure.next_step) or
-// cancelled, never as an error page: a slow or failed answer is a state, not an HTTP error.
+
+// Documents and proposals
+export const uploadDocument = founder("POST /me/documents", { mp: 1 });
+export const createDocumentUpload = founder("POST /me/documents:upload-url");
+export const completeDocumentUpload = founder("POST /me/documents/{id}:complete", { nb: 1 });
+export const listDocuments = founder("GET /me/documents", { q: ["status", "limit", "cursor"] });
+export const getDocument = founder("GET /me/documents/{id}");
+export const deleteDocument = founder("DELETE /me/documents/{id}");
+export const listDocumentProposals = founder("GET /me/documents/{id}/proposals", { q: ["limit", "cursor"] });
+export const acceptDocumentProposal = founder("POST /me/proposals/{id}:accept", { nb: 1 });
+export const declineDocumentProposal = founder("POST /me/proposals/{id}:decline", { nb: 1 });
+export const acceptAllDocumentProposals = founder("POST /me/documents/{id}/proposals:accept-all", { nb: 1 });
+
+// Rounds
+export const listRounds = founder("GET /rounds", { q: ["founder_id"] });
+export const startRound = founder("POST /rounds");
+export const getRound = founder("GET /rounds/{id}");
+export const changeRound = founder("PATCH /rounds/{id}", { h: { if_match: "If-Match" } });
+export const activateRound = founder("POST /rounds/{id}:activate", { nb: 1 });
+export const pauseRound = founder("POST /rounds/{id}:pause", { nb: 1 });
+export const resumeRound = founder("POST /rounds/{id}:resume", { nb: 1 });
+export const completeRound = founder("POST /rounds/{id}:complete", { nb: 1 });
+export const makeMainRound = founder("POST /rounds/{id}:make-main", { nb: 1 });
+export const endRound = founder("POST /rounds/{id}/end");
+export const getRoundWorkspace = founder("GET /rounds/{id}/workspace");
+export const updateRoundWorkspace = founder("PATCH /rounds/{id}/workspace", { h: { if_match: "If-Match" } });
+export const listRoundInvestments = founder("GET /rounds/{id}/investments");
+export const createRoundInvestment = founder("POST /rounds/{id}/investments");
+export const updateRoundInvestment = founder("PATCH /rounds/{id}/investments/{iid}");
+export const listRoundRequests = founder("GET /rounds/{id}/requests");
+export const createRoundRequest = founder("POST /rounds/{id}/requests");
+export const getRoundRequest = founder("GET /rounds/{id}/requests/{rid}");
+export const getRoundPulse = founder("GET /rounds/{id}/pulse");
+
+// Opportunities: grants and programs, services, pilots (the feed)
+export const getOpportunitiesStatus = founder("GET /me/opportunities/status");
+export const listOpportunities = founder("GET /me/opportunities", { q: ["kind", "state", "scope", "limit", "cursor"] });
+export const getOpportunity = founder("GET /me/opportunities/{id}");
+export const markOpportunitySeen = founder("POST /me/opportunities/{id}:seen", { nb: 1 });
+export const dismissOpportunity = founder("POST /me/opportunities/{id}:dismiss");
+// Grants and programs: the application
+export const saveOpportunityApplication = founder("POST /me/opportunities/{id}/application");
+export const submitOpportunityApplication = founder("POST /me/opportunities/{id}/application:submit");
+export const withdrawOpportunityApplication = founder("POST /me/opportunities/{id}/application:withdraw", { nb: 1 });
+// Pilots: the request on one opportunity
+export const saveOpportunityPilotRequest = founder("POST /me/opportunities/{id}/pilot-request");
+export const submitOpportunityPilotRequest = founder("POST /me/opportunities/{id}/pilot-request:submit");
+export const withdrawOpportunityPilotRequest = founder("POST /me/opportunities/{id}/pilot-request:withdraw", { nb: 1 });
+// Services: the request that closes a gap
+export const requestOpportunityService = founder("POST /me/opportunities/{id}/service-request");
+
+// Pilots (qualified and open) and the founder's pilot requests
+export const listPilots = founder("GET /me/pilots", { q: ["scope", "limit", "cursor"] });
+export const getPilot = founder("GET /me/pilots/{pilot_ref}");
+export const startPilotRequest = founder("POST /me/pilots/{pilot_ref}/requests");
+export const listPilotRequests = founder("GET /me/pilot-requests", { q: ["limit", "cursor"] });
+export const getPilotRequest = founder("GET /me/pilot-requests/{id}");
+export const updatePilotRequest = founder("PATCH /me/pilot-requests/{id}");
+export const submitPilotRequest = founder("POST /me/pilot-requests/{id}:submit");
+export const withdrawPilotRequest = founder("POST /me/pilot-requests/{id}:withdraw", { nb: 1 });
+
+// Introduction pairs (at most two at a time, each with its reasoning)
+export const getPairsStatus = founder("GET /me/pairs/status");
+export const listPairs = founder("GET /me/pairs", { q: ["scope", "limit", "cursor"] });
+export const getPair = founder("GET /me/pairs/{id}");
+export const requestPairIntro = founder("POST /me/pairs/{id}/intros");
+
+// Introductions and statuses
+export const listIntros = founder("GET /me/intros", { q: ["limit", "cursor"] });
+export const getIntro = founder("GET /me/intros/{id}");
+export const withdrawIntro = founder("POST /me/intros/{id}:withdraw");
+export const listStatuses = founder("GET /me/statuses");
+
+// Webhooks (partner key)
+export const listWebhooks = key("GET /webhooks", { q: ["limit", "cursor"] });
+export const createWebhook = key("POST /webhooks");
+export const deleteWebhook = key("DELETE /webhooks/{id}", { nb: 1 });
+export const listWebhookEvents = key("GET /webhook-events", { q: ["limit", "cursor"] });
+export const replayWebhookEvent = key("POST /webhook-events/{id}:replay", { nb: 1 });
+
+// Introductions and statuses (continued): a founder asks for an introduction only on a match of an offered pair (match_ref from GET /me/pairs).
+export const requestIntro = founder("POST /me/intros");
+export const listPipeline = founder("GET /me/pipeline", { q: ["limit", "cursor"] });
+export const updatePipelineItem = founder("PATCH /me/pipeline");
+export const submitProfile = founder("POST /me/profile");
+export const confirmAccountLink = founder("POST /me/account:confirm-link");
+
+// Program administration with the partner key: cohort, roster, access codes, founder details, company forms
+export const getCohort = key("GET /cohorts/{id}", { fx: { id: "current" } });
+export const getCohortRequirements = key("GET /cohorts/{id}/requirements", { fx: { id: "current" } });
+export const loadRoster = key("PUT /cohorts/{id}/roster", { fx: { id: "current" } });
+export const issueCodes = key("POST /cohorts/{id}/codes:issue", { fx: { id: "current" } });
+export const revokeCode = key("POST /codes/{id}:revoke", { nb: 1 });
+export const updateFounderDetails = key("PATCH /cohorts/{id}/founders/{founder_id}", { fx: { id: "current" } });
+export const getFounderCompany = key("GET /cohorts/{id}/founders/{founder_id}/company", { fx: { id: "current" } });
+export const replaceFounderCompany = key("PUT /cohorts/{id}/founders/{founder_id}/company", { fx: { id: "current" } });
+export const updateFounderCompany = key("PATCH /cohorts/{id}/founders/{founder_id}/company", { fx: { id: "current" } });
+export const getFounderRequirements = key("GET /cohorts/{id}/founders/{founder_id}/requirements", { fx: { id: "current" } });
+export const getFounderProfileReadiness = key("GET /cohorts/{id}/founders/{founder_id}/profile/readiness", { fx: { id: "current" } });
+/** Files a document for a founder through the cohort form; same result as uploadDocument. Pass { files, metadata }. */
+export const uploadFounderDocument = key("POST /cohorts/{id}/founders/{founder_id}/documents", { mp: 1, fx: { id: "current" } });
+export const listProgramIntros = key("GET /intros", { q: ["status", "founder_id", "limit", "cursor"] });
+
+// Billing reads (partner key, scope usage.read)
+export const listIntroCharges = key("GET /billing/intro-charges", { q: ["limit", "cursor"] });
+export const getCohortUsage = key("GET /cohorts/{id}/usage", { q: ["limit", "cursor"], fx: { id: "current" } });
+
+// Intake: facts and documents for a program intake record (founder files go through uploadDocument)
+export const submitIntake = key("POST /intake");
+export const submitIntakeDocument = key("POST /intake/documents", { mp: 1 });
+export const getIntake = key("GET /intake/{id}");
+
+// Modules, materials and deliverables
+export const listModules = key("GET /modules", { q: ["cohort_id", "limit", "cursor"] });
+/** cohort_id is optional: the key's cohort. A taken ordinal answers 409 ordinal_taken with next_free_ordinal. */
+export const createModule = key("POST /modules");
+export const createCohortModule = key("POST /cohorts/{id}/modules", { fx: { id: "current" } });
+export const deleteModule = key("DELETE /modules/{id}", { nb: 1 });
+export const listModuleMaterials = key("GET /modules/{id}/materials", { q: ["limit", "cursor"] });
+export const createModuleMaterial = key("POST /modules/{id}/materials");
+export const listCohortDeliverables = key("GET /cohorts/{id}/deliverables", { q: ["module_id", "limit", "cursor"], fx: { id: "current" } });
+export const listModuleDeliverables = founder("GET /modules/{id}/deliverables", { q: ["limit", "cursor"] });
+export const submitDeliverable = founder("POST /modules/{id}/deliverables", { mp: 1 });
+export const getDeliverable = founder("GET /deliverables/{id}");
+
+// Records Narro keeps for a founder (founder token)
+export const listDeepDives = founder("GET /deep-dives", { q: ["status", "from", "founder_id", "limit"] });
+export const listPitches = founder("GET /pitches", { q: ["status", "from", "founder_id", "limit"] });
+export const listScreenings = founder("GET /screenings", { q: ["status", "from", "founder_id", "limit"] });
+export const listFounderMeetings = founder("GET /meetings", { q: ["status", "from", "founder_id", "limit"] });
+
+// ---- Ask Narro (the 2026-11-14 guide, docs/partners/ASK_NARRO.md): the founder's personalised answers --------------
+// Needs the founder token (a partner key alone gets 403 founder_token_required for an open question). `ref` is the founder's
+// account ref (acc_..., from getAccount). A question ends as answered, failed (failure.next_step) or cancelled, never as an
+// error page: a slow or failed answer is a state, not an HTTP error. Questions that would list investors are refused
+// (410 investor_lists_removed): investors reach a founder only as pairs.
 export type NarroAnswerState = "queued" | "working" | "answered" | "failed" | "cancelled";
 /** QueryResult (200) or QueryJob (202). While queued or working only id, state, thread_id and retry_after_seconds are set. */
 export type NarroAnswer = {
   id: string; state: NarroAnswerState | string; intent?: string; thread_id?: string; question?: string;
   answer_text?: string; answer?: { text: string; inference: boolean; refs: string[] }[];
-  /** Ask Narro only: why it failed and what to do next. */
+  /** Why it failed and what to do next. */
   failure?: { code: "timed_out" | "unavailable" | "withheld" | "not_answerable" | "interrupted" | string; message: string; next_step: "retry" | "rephrase" | "complete_profile" | "contact_support" | string };
   /** company_profile_incomplete: the answer is general where the profile is missing; `missing` names the fields. */
   notice?: { code: string; message: string; missing?: string[] };
   regenerated_from?: string; retry_after_seconds?: number; created_at?: string; completed_at?: string;
 };
 export type NarroAnswerList = { data: NarroAnswer[]; next_cursor: string | null };
-/** POST returns 200 with the answer within about 6 seconds, else 202 with the id: poll getNarroAnswer or wait for the query.completed webhook. text: up to 500 characters. thread_id: a follow-up in an earlier conversation. */
-export const askNarro = founder("POST /founders/{ref}/queries");
+/** 200 with the answer within a few seconds, else 202 with the id: poll getQuery or wait for the query.completed webhook. text: up to 500 characters; thread_id: a follow-up. */
+export const createQuery = founder("POST /founders/{ref}/queries");
 /** 202 while queued or working (wait retry_after_seconds), 200 when answered, failed or cancelled. */
-export const getNarroAnswer = founder("GET /founders/{ref}/queries/{query_ref}");
+export const getQuery = founder("GET /founders/{ref}/queries/{query_ref}");
 /** History, newest first. Optional thread_id, limit (1 to 100) and cursor. */
-export const listNarroAnswers = founder("GET /founders/{ref}/queries", {q: ["thread_id","limit","cursor"]});
-/** Stops a queued or working question: 200 cancelled. A finished one comes back as it is. No body. */
-export const cancelNarroAnswer = founder("POST /founders/{ref}/queries/{query_ref}:cancel", {nb: 1});
-/** Runs a failed or cancelled question again under the same id: 200 with the answer, or 202. No body. */
-export const retryNarroAnswer = founder("POST /founders/{ref}/queries/{query_ref}:retry", {nb: 1});
+export const listQueries = founder("GET /founders/{ref}/queries", { q: ["thread_id", "limit", "cursor"] });
+/** Stops a queued or working question: 200 cancelled. No body. */
+export const cancelQuery = founder("POST /founders/{ref}/queries/{query_ref}:cancel", { nb: 1 });
+/** Runs a failed or cancelled question again under the same id. No body. */
+export const retryQuery = founder("POST /founders/{ref}/queries/{query_ref}:retry", { nb: 1 });
 /** A new answer to the same question in the same conversation, under a new id (regenerated_from). No body. */
-export const regenerateNarroAnswer = founder("POST /founders/{ref}/queries/{query_ref}:regenerate", {nb: 1});
-/** A thumb on an answer: { ref, id, rating: "up" | "down" }. Founder token only. */
+export const regenerateQuery = founder("POST /founders/{ref}/queries/{query_ref}:regenerate", { nb: 1 });
+/** Structured questions (a match, the pipeline, a draft). Not for investor lists: those answer 410. */
+export const queryFounder = founder("POST /founders/{ref}/query");
+/** A thumb on an answer: { ref, id, rating: "up" | "down" }. */
+export const queryFeedback = founder("POST /founders/{ref}/query/{id}/feedback");
+export const createVoiceSession = founder("POST /founders/{ref}/voice-sessions");
+export const askNarro = createQuery;
+export const getNarroAnswer = getQuery;
+export const listNarroAnswers = listQueries;
+export const cancelNarroAnswer = cancelQuery;
+export const retryNarroAnswer = retryQuery;
+export const regenerateNarroAnswer = regenerateQuery;
 export const feedbackNarroAnswer = queryFeedback;
 /** Poll until the question is answered, failed or cancelled, waiting retry_after_seconds between polls. A client timeout loses nothing: call this again with the id. */
 export async function waitForNarroAnswer(founderToken: string, ref: string, answer: NarroAnswer, o: { signal?: AbortSignal; onUpdate?: (a: NarroAnswer) => void } = {}): Promise<NarroAnswer> {
@@ -339,14 +380,18 @@ export async function waitForNarroAnswer(founderToken: string, ref: string, answ
   while (current.state === "queued" || current.state === "working") {
     o.signal?.throwIfAborted();
     await sleep(Math.min(Math.max(current.retry_after_seconds ?? 3, 1), 10) * 1000);
-    current = await getNarroAnswer<NarroAnswer>(founderToken, { ref, query_ref: answer.id });
+    current = await getQuery<NarroAnswer>(founderToken, { ref, query_ref: answer.id });
     o.onUpdate?.(current);
   }
   return current;
 }
 
-/** Signed-link replies. Narro hosts these for the connector or investor. A program reads status; it does not call them. */
-export const acceptConnectorIntro = key("POST /connector/intros/{id}:accept", { anon: 1, pub: 1 });
-export const declineConnectorIntro = key("POST /connector/intros/{id}:decline", { anon: 1, pub: 1 });
-export const acceptInvestorIntro = key("POST /investor/intros/{id}:accept", { anon: 1, pub: 1 });
-export const declineInvestorIntro = key("POST /investor/intros/{id}:decline", { anon: 1, pub: 1 });
+// Left out on purpose, with the reason (docs/partners/PROGRAMS_API_V2.md, "Removed and deprecated"):
+//  - customers (listCustomers, getCustomer, listCustomerTargets): removed, 410 customers_removed. Use listPilots.
+//  - investor lists, research and network routes: removed, 410 investor_lists_removed. Use listPairs and getPair.
+//  - getMatchingStatus, getFounderMatchingStatus, refreshFounderMatching: deprecated. Use getOpportunitiesStatus and getPairsStatus.
+//  - events (listFounderEvents ... cancelRegistration) and createWidgetToken: closed products, 403 product_unavailable for every key.
+//  - magic-link sign-in, redeemCode and the signed connector and investor reply links: hosted by Narro for the founder, connector or investor; a program does not call them.
+
+/** Every item of a list: `for await (const x of paginate((cursor) => listPilots(token, { cursor })))`. */
+export type V2Page<T> = { data: T[]; next_cursor: string | null };

@@ -1,5 +1,5 @@
-import { PipelineBoard } from "@/components/pipeline-board";
+import { PipelineView } from "@/features/pipeline/view";
 
-export default function PipelinePage() {
-  return <PipelineBoard />;
+export default function Page() {
+  return <PipelineView />;
 }

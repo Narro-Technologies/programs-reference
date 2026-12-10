@@ -1,10 +1,7 @@
 import { RosterView } from "@/features/roster/view";
-import { activeFounder, readSession } from "@/lib/session";
-import { redirect } from "next/navigation";
+import { readSeat } from "@/lib/session";
 
 export default async function Page() {
-  const session = await readSession();
-  const founder = session ? activeFounder(session) : null;
-  if (!founder) redirect("/");
-  return <RosterView email={founder.email} memberId={founder.memberId} />;
+  const seat = await readSeat();
+  return <RosterView email={seat?.email ?? ""} memberId={(seat?.email ?? "").split("@")[0]} />;
 }

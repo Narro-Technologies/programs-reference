@@ -156,13 +156,13 @@ function Turn({ turn, busy, onCancel, onRetry, onRegenerate, onRate, onRephrase,
         <p className="quiet" role="note">
           <strong>{turn.notice.code}</strong>: {turn.notice.message}
           {turn.notice.missing?.length ? <> Missing: {turn.notice.missing.join(", ")}. </> : " "}
-          {turn.notice.code === "company_profile_incomplete" ? <><Link href="/onboarding">Add them in Onboarding</Link>, then ask again.</> : null}
+          {turn.notice.code === "company_profile_incomplete" ? <><Link href="/profile">Add them in Company profile</Link>, then ask again.</> : null}
         </p>
       ) : null}
       {failure ? (
         <p className="error" role="alert">
           {failure.message} <strong>({failure.code})</strong> Next: <strong>{failure.next_step}</strong>
-          {failure.next_step === "complete_profile" ? <> <Link href="/onboarding">Complete the company profile</Link>.</> : null}
+          {failure.next_step === "complete_profile" ? <> <Link href="/profile">Complete the company profile</Link>.</> : null}
           {failure.next_step === "contact_support" ? " Contact support if it persists." : null}
           {turn.retry_after_seconds && failure.next_step === "retry" ? ` You can retry in ${turn.retry_after_seconds} seconds.` : null}
         </p>

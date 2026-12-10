@@ -1,2 +1,5 @@
 import { WebhooksView } from "@/features/webhooks/view";
-export default function Page() { return <WebhooksView />; }
+
+export default function Page() {
+  return <WebhooksView />;
+}
