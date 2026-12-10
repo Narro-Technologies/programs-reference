@@ -1,46 +1,26 @@
 import { NextResponse } from "next/server";
-import { FOUNDERS, INCUBATOR, founderByEmail } from "@/lib/founders";
-import { clearSession, readSession, writeSession } from "@/lib/session";
+import { clearSeat, readSeat, writeSeat } from "@/lib/session";
+import { seatByEmail } from "@/lib/seats";
+import { forgetSeat, signInSeat } from "@/lib/founder-token";
+import { jsonError } from "@/lib/http";
 
-export async function GET() {
-  const session = await readSession();
-  if (!session) return NextResponse.json({ ok: false }, { status: 401 });
-  return NextResponse.json({ ok: true, session });
-}
-
+/** POST { email }: signs the demo seat in and mints its founder token (the sign-in screen shows the answer). */
 export async function POST(request: Request) {
-  const body = (await request.json().catch(() => null)) as { email?: string; previewEmail?: string } | null;
-  const email = body?.email?.trim().toLowerCase();
-  if (!email) return NextResponse.json({ ok: false, message: "Enter an email." }, { status: 400 });
-
-  if (body?.previewEmail !== undefined) {
-    const session = await readSession();
-    if (!session || session.role !== "incubator") {
-      return NextResponse.json({ ok: false, message: "Only the operator can switch seats." }, { status: 403 });
-    }
-    const founder = founderByEmail(body.previewEmail);
-    if (!founder) return NextResponse.json({ ok: false, message: "That seat is not in the demo roster." }, { status: 404 });
-    await writeSession({ ...session, previewEmail: founder.email });
-    return NextResponse.json({ ok: true });
+  try {
+    const body = (await request.json().catch(() => ({}))) as { email?: string };
+    const seat = seatByEmail(String(body.email ?? ""));
+    if (!seat) return NextResponse.json({ ok: false, code: "unknown_seat", message: "Pick one of the demo founders." }, { status: 400 });
+    const minted = await signInSeat(seat);
+    await writeSeat(seat.email);
+    return NextResponse.json({ ok: true, data: { seat: seat.email, founder_id: minted.founderId, founder_state: minted.founderState, missing_fields: minted.missing, expires_at: minted.expiresAt } });
+  } catch (error) {
+    return jsonError(error);
   }
-
-  if (email === INCUBATOR.email) {
-    await writeSession({ email, role: "incubator", previewEmail: FOUNDERS[0]?.email });
-    return NextResponse.json({ ok: true, role: "incubator" });
-  }
-
-  const founder = founderByEmail(email);
-  if (!founder) {
-    return NextResponse.json(
-      { ok: false, message: "That email is not a demo seat. The operator can open the ten example seats." },
-      { status: 404 },
-    );
-  }
-  await writeSession({ email: founder.email, role: "founder" });
-  return NextResponse.json({ ok: true, role: "founder" });
 }
 
 export async function DELETE() {
-  await clearSession();
-  return NextResponse.json({ ok: true });
+  const seat = await readSeat();
+  if (seat) forgetSeat(seat);
+  await clearSeat();
+  return NextResponse.json({ ok: true, data: { signed_out: true } });
 }

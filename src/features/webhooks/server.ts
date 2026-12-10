@@ -1,21 +1,68 @@
-/**
- * Webhooks. Copy with view.tsx and app/api/webhooks/route.ts.
- * Auth: partner key. Scope: webhooks.manage
- * GET /webhooks, POST /webhooks, GET /webhook-events, POST /webhook-events/{id}:replay
- */
-import { createWebhook, listWebhookEvents, listWebhooks, replayWebhookEvent } from "../../../narro";
-import { NarroError } from "@/lib/narro";
-import { live } from "@/lib/portal";
+import {
+  createWebhook, deleteWebhook, getOpportunitiesStatus, getPairsStatus, listDocuments, listOpportunities, listPairs, listPilots,
+  listRounds, listStatuses, listWebhookEvents, listWebhooks, NarroError, replayWebhookEvent, triggerSandboxEvent,
+} from "../../../narro";
+import { withFounderToken } from "@/lib/founder-token";
+import type { Seat } from "@/lib/types";
+import { clearMark, FEED_LABELS, stored, type Feed } from "./store";
 
-export async function runWebhooks(action: string, input: Record<string, unknown>) {
-  if (action === "list") return live(() => listWebhooks({ limit: 25 }));
-  if (action === "events") return live(() => listWebhookEvents({ limit: 25 }));
-  if (action === "create") {
-    return live(() => createWebhook({
-      url: String(input.url ?? "https://example.com/programs-reference"),
-      events: ["matches.published"],
-    }));
+const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "");
+const cursorOf = (input: Record<string, unknown>) => (text(input.cursor) ? { cursor: text(input.cursor) } : {});
+const count = (page: unknown): number => {
+  const data = (page as { data?: unknown } | null)?.data;
+  return Array.isArray(data) ? data.length : 0;
+};
+
+/** The handler's refresh: read the feed again for the signed-in founder. A token is only ever used here, on the server. */
+async function refreshFeed(seat: Seat, feed: Feed) {
+  const summary = await withFounderToken(seat, async (token) => {
+    switch (feed) {
+      case "opportunities": {
+        const [status, page] = await Promise.all([getOpportunitiesStatus(token), listOpportunities(token, { limit: 5 })]);
+        return { status, items: count(page) };
+      }
+      case "pairs": {
+        const [status, page] = await Promise.all([getPairsStatus(token), listPairs(token, { limit: 5 })]);
+        return { status, items: count(page) };
+      }
+      case "pilots":
+        return { items: count(await listPilots(token, { limit: 5 })) };
+      case "documents":
+        return { items: count(await listDocuments(token, { limit: 5 })) };
+      case "rounds":
+        return { items: count(await listRounds(token)) };
+      case "statuses":
+        return { items: count(await listStatuses(token)) };
+    }
+  });
+  clearMark(feed);
+  return { feed, label: FEED_LABELS[feed], ...summary };
+}
+
+export async function runWebhooks(seat: Seat, action: string, input: Record<string, unknown>) {
+  switch (action) {
+    case "list":
+      return listWebhooks({ limit: 20, ...cursorOf(input) });
+    case "create": {
+      const events = Array.isArray(input.events) ? input.events.map(String) : [];
+      return createWebhook({ url: text(input.url), events });
+    }
+    case "delete":
+      return deleteWebhook({ id: text(input.id) });
+    case "events":
+      return listWebhookEvents({ limit: 20, ...cursorOf(input) });
+    case "replay":
+      return replayWebhookEvent({ id: text(input.id) });
+    case "trigger":
+      return triggerSandboxEvent({ type: text(input.type), ...(text(input.founder_id) ? { founder_id: text(input.founder_id) } : {}) });
+    case "received":
+      return stored();
+    case "refresh": {
+      const feed = text(input.feed) as Feed;
+      if (!(feed in FEED_LABELS)) throw new NarroError("unknown_feed", `Unknown feed: ${feed}.`, "Use one of the feeds the console lists.", 400, null);
+      return refreshFeed(seat, feed);
+    }
+    default:
+      throw new NarroError("unknown_action", `Unknown action: ${action}.`, "Use list, create, delete, events, replay, trigger, received or refresh.", 400, null);
   }
-  if (action === "replay") return live(() => replayWebhookEvent({ id: String(input.id ?? "") }));
-  throw new NarroError(400, "invalid_enum", "Choose a webhook action.");
 }
